@@ -55,10 +55,11 @@ const registerCoordinator = async(req,res)=>{
     const coordinatorExist = await Coordinator.findOne({email})
 
     if(coordinatorExist){
+        console.log("user already exsits")
+        
         return res.status(400).json({
             message:"User already Exists"
         })
-        console.log("user already exsits")
     }
 
     const hashpassword = await bcrypt.hash(password, 10)
