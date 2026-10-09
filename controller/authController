@@ -2,6 +2,7 @@ const User = require('../models/user')
 const Coordinator = require('../models/coordinator')
 const bcrypt = require('bcrypt')
 
+
 const registerUser = async(req,res)=>{
     const { username , email , password } = req.body
 
@@ -56,7 +57,7 @@ const registerCoordinator = async(req,res)=>{
 
     if(coordinatorExist){
         console.log("user already exsits")
-        
+
         return res.status(400).json({
             message:"User already Exists"
         })
