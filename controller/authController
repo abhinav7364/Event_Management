@@ -1,6 +1,7 @@
 const User = require('../models/user')
 const Coordinator = require('../models/coordinator')
 const bcrypt = require('bcrypt')
+const utils = require('../utils/generateToken')
 
 
 const registerUser = async(req,res)=>{
@@ -27,7 +28,7 @@ const registerUser = async(req,res)=>{
 const userLogin = async(req,res)=>{
     const { email, password } = req.body
 
-    const userExist = User.findOne({email})
+    const userExist = await User.findOne({email})
 
     if(!userExist){
         return res.status(400).json({
@@ -35,7 +36,7 @@ const userLogin = async(req,res)=>{
         })
     }
 
-    const ispassword = bcrypt.compare(password, userExist.password)
+    const ispassword = await bcrypt.compare(password, userExist.password)
 
     if(ispassword){
         return res.status(200).json({
@@ -67,16 +68,23 @@ const registerCoordinator = async(req,res)=>{
     const newCoordinator = await Coordinator.create({
         username,email,password: hashpassword, institute, address, pin_code
     })
+
+    const accesstoken = utils.genearteaccesstoken(newCoordinator._id)
+    const refreshtoken = utils.genearteRefreshtoken(newCoordinator._id)
+
     
     res.status(200).json({
-        message:"User created"
+        message:"User created",
+        username:newCoordinator.username,
+        accesstoken,
+        refreshtoken
     })
 }
 
 const coordinatorLogin = async(req,res)=>{
     const { email, password } = req.body
 
-    const coordinatorExist = Coordinator.findOne({email})
+    const coordinatorExist = await Coordinator.findOne({email})
 
     if(!coordinatorExist){
         return res.status(400).json({
@@ -84,16 +92,19 @@ const coordinatorLogin = async(req,res)=>{
         })
     }
 
-    const ispassword = bcrypt.compare(password, coordinatorExist.password)
+    const ispassword = await bcrypt.compare(password, coordinatorExist.password)
 
-    if(ispassword){
-        return res.status(200).json({
-            message:"Login Succesful",
+    if(!ispassword){
+        return res.status(400).json({
+            message:"Invalid Credentials"
         })
     }
 
-    return res.status(400).json({
-        message:"Invalid Credentials"
+    const accesstoken = utils.genearteaccesstoken(coordinatorExist._id)
+    const refreshtoken = utils.genearteRefreshtoken(coordinatorExist._id)
+
+    return res.status(200).json({
+        message:"Login Succesful",
     })
 }
 

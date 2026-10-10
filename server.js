@@ -10,6 +10,7 @@ const eventRouter = require('./routes/eventRoutes.js')
 
 const db = require('./database/database.js')
 const coordinator = require('./models/coordinator.js')
+
 db()
 
 app.get("/",(req,res,)=>{
