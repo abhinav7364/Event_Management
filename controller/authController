@@ -2,7 +2,36 @@ const User = require('../models/user')
 const Coordinator = require('../models/coordinator')
 const bcrypt = require('bcrypt')
 const utils = require('../utils/generateToken')
+const jwt = require('jsonwebtoken')
 
+
+const accessRefrshtoken = (req,res)=>{
+    try{
+        const refresh = req.body;
+
+        if(!refresh){
+            return res.status(404).json({
+                message:"Token is required",
+            })
+        }
+
+        const decode = jwt.verify(
+            refresh , process.env.JWT_REFRESH_SECRET
+        )
+
+        const accesstoken = utils.genearteaccesstoken(decode.id)
+
+        res.status(200).json({
+            accesstoken
+        })
+    }
+    catch(error){
+        return res.status(401).json({
+            message:"Invalid or expired refresh token",
+        })
+        console.error(error)
+    }
+}
 
 const registerUser = async(req,res)=>{
     const { username , email , password } = req.body
@@ -105,6 +134,8 @@ const coordinatorLogin = async(req,res)=>{
 
     return res.status(200).json({
         message:"Login Succesful",
+        accesstoken,
+        refreshtoken
     })
 }
 
