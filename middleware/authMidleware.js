@@ -15,7 +15,6 @@ const verfiytoken = async(req,res,next)=>{
         try{
             const decode = jwt.verify(token, process.env.JWT_SECRET)
 
-
         }
         catch(error){
             res.status(500).json({
