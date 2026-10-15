@@ -21,7 +21,11 @@ const verfiytoken = ( req, res, next )=>{
                     message:"Invalid access token"
                 })
             }
-            req.user = decode
+
+            req.user = {
+                id: decode.id,
+                role: decode.role
+            }
 
             next()
         }
@@ -38,3 +42,5 @@ const verfiytoken = ( req, res, next )=>{
         })
     }
 }
+
+module.exports =  verfiytoken 
