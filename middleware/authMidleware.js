@@ -15,6 +15,12 @@ const verfiytoken = ( req, res, next )=>{
 
         try{
             const decode = jwt.verify(token, process.env.JWT_SECRET)
+
+            if(decode.type !== "access"){
+                return res.status(401).json({
+                    message:"Invalid access token"
+                })
+            }
             req.user = decode
 
             next()
