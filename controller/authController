@@ -5,9 +5,9 @@ const utils = require('../utils/generateToken')
 const jwt = require('jsonwebtoken')
 
 
-const accessRefrshtoken = (req,res)=>{
+const refreshAccessToken = (req,res)=>{
     try{
-        const refresh = req.body;
+        const refresh = req.body.refreshtoken;
 
         if(!refresh){
             return res.status(404).json({
@@ -19,17 +19,18 @@ const accessRefrshtoken = (req,res)=>{
             refresh , process.env.JWT_REFRESH_SECRET
         )
 
-        const accesstoken = utils.genearteaccesstoken(decode.id)
+        const accesstoken = utils.genearteAccessToken(decode.id)
 
         res.status(200).json({
             accesstoken
         })
     }
     catch(error){
+        console.error(error)
+
         return res.status(401).json({
             message:"Invalid or expired refresh token",
         })
-        console.error(error)
     }
 }
 
@@ -49,6 +50,9 @@ const registerUser = async(req,res)=>{
         username,email,password: hashpassword,
     })
 
+    const accesstoken = utils.genearteAccessToken(newUser._id)
+    const refreshtoken = utils.genearteRefreshToken(newUser._id)
+
     res.status(200).json({
         message:"User created"
     })
@@ -65,11 +69,19 @@ const userLogin = async(req,res)=>{
         })
     }
 
+
+
     const ispassword = await bcrypt.compare(password, userExist.password)
 
     if(ispassword){
+
+        const accesstoken = utils.genearteAccessToken(userExist._id)
+        const refreshtoken = utils.genearteRefreshToken(userExist._id)
+
         return res.status(200).json({
             message:"Login Succesful",
+            accesstoken,
+            refreshtoken
         })
     }
 
@@ -98,8 +110,8 @@ const registerCoordinator = async(req,res)=>{
         username,email,password: hashpassword, institute, address, pin_code
     })
 
-    const accesstoken = utils.genearteaccesstoken(newCoordinator._id)
-    const refreshtoken = utils.genearteRefreshtoken(newCoordinator._id)
+    const accesstoken = utils.genearteAccessToken(newCoordinator._id)
+    const refreshtoken = utils.genearteRefreshToken(newCoordinator._id)
 
     
     res.status(200).json({
@@ -129,11 +141,11 @@ const coordinatorLogin = async(req,res)=>{
         })
     }
 
-    const accesstoken = utils.genearteaccesstoken(coordinatorExist._id)
-    const refreshtoken = utils.genearteRefreshtoken(coordinatorExist._id)
+    const accesstoken = utils.genearteAccessToken(coordinatorExist._id)
+    const refreshtoken = utils.genearteRefreshToken(coordinatorExist._id)
 
     return res.status(200).json({
-        message:"Login Succesful",
+        message:"Login Successful",
         accesstoken,
         refreshtoken
     })

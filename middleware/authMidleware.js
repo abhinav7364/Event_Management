@@ -1,10 +1,10 @@
 const jwt = require('jsonwebtoken')
 
-const verfiytoken = async(req,res,next)=>{
+const verfiytoken = ( req, res, next )=>{
     let authheader = req.headers.authorization
 
-    if(authheader && authheader.startWith("Bearer")){
-        const token = authheader.split("")[1]
+    if(authheader && authheader.startsWith("Bearer ")){
+        const token = authheader.split(" ")[1]
 
         if(!token){
             return res.status(400).json({
@@ -12,14 +12,23 @@ const verfiytoken = async(req,res,next)=>{
             })
         }
 
+
         try{
             const decode = jwt.verify(token, process.env.JWT_SECRET)
+            req.user = decode
 
+            next()
         }
         catch(error){
-            res.status(500).json({
-                message:"something went wrong"
+            res.status(401).json({
+                message:"invalid token"
             })
         }
+    }
+
+    else{
+        return res.status(401).json({
+            message:"No header"
+        })
     }
 }
