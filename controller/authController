@@ -167,8 +167,12 @@ const coordinatorLogin = async(req,res)=>{
         })
     }
 
-    const accesstoken = utils.generateAccessToken(coordinatorExist._id)
-    const refreshtoken = utils.generateRefreshToken(coordinatorExist._id)
+    const accesstoken = utils.generateAccessToken(coordinatorExist._id,
+        'coordinator'
+    )
+    const refreshtoken = utils.generateRefreshToken(coordinatorExist._id,
+        'coordinator'
+    )
 
     return res.status(200).json({
         message:"Login Successful",

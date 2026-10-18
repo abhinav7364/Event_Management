@@ -6,6 +6,11 @@ const coordinatorSchema = mongoose.Schema({
         required:true,
         trim:true,
     },
+    role:{
+        type:String,
+        required:true,
+        default:"coordinator"
+    },
     email:{
         type:String,
         required:true,
