@@ -6,8 +6,8 @@ const { coordinatorLogin } = require('../controller/authController')
 
 const router = express.Router()
 
-router.post('user/register',registerUser)
-router.post('user/login',userLogin)
+router.post('/user/register',registerUser)
+router.post('/user/login',userLogin)
 router.post('/coordinator/register',registerCoordinator)
 router.post('/coordinator/login',coordinatorLogin)
 
