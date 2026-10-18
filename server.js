@@ -7,6 +7,7 @@ app.use(express.json())
 
 const authRouter = require('./routes/authroutes.js')
 const eventRouter = require('./routes/eventRoutes.js')
+const userRouter = require('./routes/usersRoutes.js')
 
 const db = require('./database/database.js')
 const coordinator = require('./models/coordinator.js')
@@ -19,6 +20,8 @@ app.get("/",(req,res,)=>{
 
 app.use('/home',authRouter)
 app.use('/home/api',eventRouter)
+app.use('/home/api/users',userRouter)
+
 
 const port = process.env.PORT || 3000
 

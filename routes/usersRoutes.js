@@ -1,16 +1,17 @@
 const express = require('express')
+const verfiytoken = require('../middleware/authMidleware')
 
 const router = express.Router()
 
-router.get('admin', (req,res)=>{
+router.get('/admin', verfiytoken, (req,res)=>{
     res.json({message:"Welcome admin"})
 })
 
-router.get('coordinator', (req,res)=>{
+router.get('/coordinator', verfiytoken, (req,res)=>{
     res.json({message:"Welcome coordinator"})
 })
 
-router.get('user', (req,res)=>{
+router.get('/user', (req,res)=>{
     res.json({message:"Welcome user"})
 })
 
