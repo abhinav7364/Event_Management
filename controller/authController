@@ -199,11 +199,11 @@ const login = async(req,res)=>{
         }
 
         let account = await User.findOne({email})
-        let role = "user"
+        
 
         if(!account){
             account = await Coordinator.findOne({email})
-            role = "coordinator"
+            // role = account.role
         }
 
         if(!account){
@@ -221,6 +221,8 @@ const login = async(req,res)=>{
                 message:"Invalid Credentials"
             })
         }
+
+        let role = account.role
 
         const accesstoken = utils.generateAccessToken(
             account._id,
