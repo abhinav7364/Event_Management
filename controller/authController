@@ -186,4 +186,67 @@ const coordinatorLogin = async(req,res)=>{
     })
 }
 
+// Login
+
+const login = async(req,res)=>{
+    try{
+        const { email, password } = req.body
+
+        if( !email || !password ){
+            return res.status(400).json({
+                message:"Email and password are required"
+            })
+        }
+
+        let account = User.findOne({email})
+        let role = "user"
+
+        if(!account){
+            account = Coordinator.findOne({email})
+            role = "coordinator"
+        }
+
+        if(!account){
+            res.status(400).json({
+                message:"Invalid Credenatials"
+            })
+        }
+
+        const ispassword = bcrypt.compare(
+            password,account.password
+        )
+
+        if(!ispassword){
+            res.status(400).json({
+                message:"Invalid Credentials"
+            })
+        }
+
+        const accesstoken = utils.generateAccessToken(
+            account._id,
+            role
+        )
+
+        const refreshtoken = utils.generateRefreshToken(
+            account._id,
+            role
+        )
+
+        res.status(200).json({
+            message:"Login Successful",
+            role,
+            accesstoken,
+            refreshAccessToken
+        })
+    }
+
+    catch(error){
+        console.error(error)
+
+        res.status(500).json({
+            message:"Something went wrong"
+        })
+    }
+}
+
 module.exports = { registerUser , userLogin , registerCoordinator , coordinatorLogin , refreshAccessToken }
