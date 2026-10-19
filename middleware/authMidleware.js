@@ -1,6 +1,6 @@
 const jwt = require('jsonwebtoken')
 
-const verfiytoken = ( req, res, next )=>{
+const verifytoken = ( req, res, next )=>{
     let authheader = req.headers.authorization
 
     if(authheader && authheader.startsWith("Bearer ")){
@@ -8,7 +8,7 @@ const verfiytoken = ( req, res, next )=>{
 
         if(!token){
             return res.status(400).json({
-                message:"no token"
+                message:"Token is required"
             })
         }
 
@@ -43,4 +43,4 @@ const verfiytoken = ( req, res, next )=>{
     }
 }
 
-module.exports =  verfiytoken 
+module.exports =  verifytoken 

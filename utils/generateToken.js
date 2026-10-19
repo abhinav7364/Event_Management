@@ -11,7 +11,7 @@ const generateAccessToken = (id , role)=> {
     }
 }
 
-const generateRefreshToken = (id)=> {
+const generateRefreshToken = (id , role)=> {
     try{
         return jwt.sign({ id, role, type: "refresh" }, process.env.JWT_REFRESH_SECRET, { expiresIn: "7d"})
     }

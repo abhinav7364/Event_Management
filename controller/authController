@@ -25,7 +25,10 @@ const refreshAccessToken = (req,res)=>{
             })
         }
 
-        const accesstoken = utils.generateAccessToken(decode.id)
+        const accesstoken = utils.generateAccessToken(
+            decode._id,
+            decode.role
+        )
 
         res.status(200).json({
             accesstoken
@@ -183,4 +186,4 @@ const coordinatorLogin = async(req,res)=>{
     })
 }
 
-module.exports = { registerUser , userLogin , registerCoordinator , coordinatorLogin , }
+module.exports = { registerUser , userLogin , registerCoordinator , coordinatorLogin , refreshAccessToken }
