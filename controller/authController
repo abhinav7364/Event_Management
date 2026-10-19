@@ -26,7 +26,7 @@ const refreshAccessToken = (req,res)=>{
         }
 
         const accesstoken = utils.generateAccessToken(
-            decode._id,
+            decode.id,
             decode.role
         )
 
@@ -198,26 +198,26 @@ const login = async(req,res)=>{
             })
         }
 
-        let account = User.findOne({email})
+        let account = await User.findOne({email})
         let role = "user"
 
         if(!account){
-            account = Coordinator.findOne({email})
+            account = await Coordinator.findOne({email})
             role = "coordinator"
         }
 
         if(!account){
-            res.status(400).json({
+            return res.status(400).json({
                 message:"Invalid Credenatials"
             })
         }
 
-        const ispassword = bcrypt.compare(
+        const ispassword = await bcrypt.compare(
             password,account.password
         )
 
         if(!ispassword){
-            res.status(400).json({
+            return res.status(400).json({
                 message:"Invalid Credentials"
             })
         }
@@ -232,12 +232,16 @@ const login = async(req,res)=>{
             role
         )
 
+
         res.status(200).json({
             message:"Login Successful",
             role,
             accesstoken,
-            refreshAccessToken
+            refreshtoken
         })
+
+        console.log("Login Successful")
+
     }
 
     catch(error){
@@ -249,4 +253,4 @@ const login = async(req,res)=>{
     }
 }
 
-module.exports = { registerUser , userLogin , registerCoordinator , coordinatorLogin , refreshAccessToken }
+module.exports = { registerUser , userLogin , registerCoordinator , coordinatorLogin , refreshAccessToken, login }
