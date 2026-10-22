@@ -5,7 +5,7 @@ const createEvent = async (req,res)=>{
     try{
         const { title , place , date , time } = req.body
 
-        const coordinatorId = req.body.id
+        const coordinatorId = req.user.id
 
         const coordinator = await Coordinator.findById(coordinatorId);
 
@@ -20,7 +20,8 @@ const createEvent = async (req,res)=>{
         })
 
         res.status(200).json({
-            message:"Event created"
+            message:"Event created",
+            Event:newEvent
         })
     }
     catch(error){
