@@ -1,4 +1,5 @@
 const mongoose = require('mongoose')
+const coordinator = require('./coordinator')
 
 const eventSchema = mongoose.Schema({
     title:{
@@ -19,6 +20,11 @@ const eventSchema = mongoose.Schema({
     description:{
         type:String
     },
+    coordinator:{
+        type: mongoose.Schema.Types.ObjectId,
+        ref: coordinator,
+        required:true
+    }
     // image:{
     //     type:String
     // }
