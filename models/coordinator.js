@@ -22,7 +22,7 @@ const coordinatorSchema = mongoose.Schema({
     },
     institute:{
         type:String,
-        required:true,
+        // required:true,
         trim:true
     },
     address:{

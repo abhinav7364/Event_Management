@@ -6,7 +6,7 @@ const eventSchema = mongoose.Schema({
         type:String,
         required:true
     },
-    place:{
+    venue:{
         type:String,
         required:true
     },
@@ -20,11 +20,10 @@ const eventSchema = mongoose.Schema({
     description:{
         type:String
     },
-    coordinator:{
-        type: mongoose.Schema.Types.ObjectId,
-        ref: coordinator,
-        required:true
-    }
+    // coordinator:{
+    //     type: mongoose.Schema.Types.ObjectId,
+    //     ref: coordinator,
+    // }
     // image:{
     //     type:String
     // }

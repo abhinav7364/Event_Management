@@ -9,8 +9,10 @@ const router = express.Router()
 
 router.post('/login',login)
 router.post('/user/register',registerUser)
-router.post('/user/login',userLogin)
+
 router.post('/coordinator/register',registerCoordinator)
+
 router.post('/coordinator/login',coordinatorLogin)
+router.post('/user/login',userLogin)
 
 module.exports = router

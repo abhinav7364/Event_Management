@@ -3,7 +3,7 @@ const Coordinator = require('../models/coordinator')
 
 const createEvent = async (req,res)=>{
     try{
-        const { title , place , date , time } = req.body
+        const { title , venue , date  } = req.body
 
         const coordinatorId = req.user.id
 
@@ -16,7 +16,7 @@ const createEvent = async (req,res)=>{
         }
 
         const newEvent = await event.create({
-            title,place,date,time,coordinator:coordinator._id
+            title,venue,date    
         })
 
         res.status(200).json({
@@ -25,6 +25,9 @@ const createEvent = async (req,res)=>{
         })
     }
     catch(error){
+        
+        console.log("Event creation error:", error);
+
         res.status(400).json({
             message:"Sometning went wrong"
         })
