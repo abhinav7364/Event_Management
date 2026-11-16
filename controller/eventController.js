@@ -16,7 +16,7 @@ const createEvent = async (req,res)=>{
         }
 
         const newEvent = await event.create({
-            title,venue,date    
+            title,venue,date,coordinator: coordinatorId
         })
 
         res.status(200).json({
@@ -34,5 +34,27 @@ const createEvent = async (req,res)=>{
         console.log(error)
     }
 }
+
+const getCoordinatorEvents = async (req, res) => {
+    try {
+        const coordinatorId = req.user.id;
+
+        const events = await event.find({
+            coordinator: coordinatorId
+        });
+
+        res.status(200).json({
+            message: "Events fetched successfully",
+            events
+        });
+
+    } catch (error) {
+        console.log("Error fetching events:", error);
+
+        res.status(500).json({
+            message: "Something went wrong"
+        });
+    }
+};
 
 module.exports = { createEvent }
