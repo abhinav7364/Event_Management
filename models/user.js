@@ -9,7 +9,8 @@ const userSchema = mongoose.Schema({
     role:{
         type:String,
         required:true,
-        default:"user"
+        default:"user",
+        enum: ["student", "coordinator", "collegeAdmin", "platformAdmin"]
     },
     email:{
         type:String,
@@ -18,7 +19,15 @@ const userSchema = mongoose.Schema({
     password:{
         type:String,
         required:true,
+    },
+    college:{
+        type:objectId,
+        ref:college
+    },
+    isActive:{
+        type:Boolean,
+        default:true
     }
 })
 
-module.exports = mongoose.model("User",userSchema)
+module.exports = mongoose.model( "User", userSchema )
