@@ -44,7 +44,8 @@ const refreshAccessToken = (req,res)=>{
 }
 
 const registerUser = async(req,res)=>{
-    const { username , role, email ,  password , } = req.body
+
+    const { username , email ,  password , } = req.body
 
     const userExist = await User.findOne({email})
 
@@ -53,6 +54,8 @@ const registerUser = async(req,res)=>{
             message:"User already Exists"
         })
     }
+
+    const role = 'student'
 
     const hashpassword = await bcrypt.hash(password, 10)
     const newUser = await User.create({
@@ -118,7 +121,7 @@ const userLogin = async(req,res)=>{
 // coordinator 
 
 const registerCoordinator = async(req,res)=>{
-    const { username , role, email,  password , institute , address, pin_code } = req.body
+    const { username , email,  password  } = req.body
 
     const coordinatorExist = await Coordinator.findOne({email})
 
@@ -130,9 +133,11 @@ const registerCoordinator = async(req,res)=>{
         })
     }
 
+    const role = 'student'
+
     const hashpassword = await bcrypt.hash(password, 10)
     const newCoordinator = await Coordinator.create({
-        username, role, email, password: hashpassword, institute, address, pin_code
+        username, role, email, password: hashpassword,
     })
 
     const accesstoken = utils.generateAccessToken(
