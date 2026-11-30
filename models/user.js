@@ -15,6 +15,7 @@ const userSchema = mongoose.Schema({
     email:{
         type:String,
         required:true,
+        unique:true
     },
     password:{
         type:String,
@@ -22,7 +23,7 @@ const userSchema = mongoose.Schema({
     },
     college:{
         type:objectId,
-        ref:college
+        ref:College
     },
     isActive:{
         type:Boolean,

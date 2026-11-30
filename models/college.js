@@ -1,14 +1,6 @@
 const mongoose = require('mongoose')
 
 const collegeSchema = mongoose.Schema({
-    email:{
-        type:String,
-        required:true,
-    },
-    password:{
-        type:String,
-        required:true,
-    },
     name:{
         type:String
     },
@@ -17,7 +9,11 @@ const collegeSchema = mongoose.Schema({
     },
     collegeId:{
         type:String
+    },
+    email:{
+        type:String,
+        
     }
 })
 
-module.exports = mongoose.model( 'colleges', collegeSchema )
+module.exports = mongoose.model( 'College', collegeSchema )
