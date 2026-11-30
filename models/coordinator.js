@@ -1,6 +1,6 @@
 const mongoose = require('mongoose')
 
-const coordinatorSchema = mongoose.Schema({
+const coordinatorSchema = new mongoose.Schema({
     username:{
         type:String,
         required:true,

@@ -20,12 +20,11 @@ const userSchema = new mongoose.Schema({
     role:{
         type:String,
         required:true,
-        default:"user",
         enum: ["student", "coordinator", "collegeAdmin", "platformAdmin"]
     },    
     college:{
         type:mongoose.Schema.Types.ObjectId,
-        ref:College
+        ref:'College'
     },
     isActive:{
         type:Boolean,
