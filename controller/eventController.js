@@ -57,4 +57,39 @@ const getCoordinatorEvents = async (req, res) => {
     }
 };
 
-module.exports = { createEvent }
+const singleEvent = async (req, res) => {
+    try {     
+
+        const { id } = req.params
+
+        const coordinatorId = req.user.id
+
+        const selectedEvent = await event.findOne({
+            _id: id,
+            coordinator: coordinatorId
+        })
+
+        if (!selectedEvent) {
+            return res.status(404).json({
+                message: "Event not found"
+            })
+        }
+
+        res.status(200).json({
+            message: "Event fetched successfully",
+            event: selectedEvent
+        })
+
+    }
+    catch (error) {
+
+        console.log("Error fetching single event:", error)
+
+        res.status(500).json({
+            message: "Something went wrong"
+        })
+
+    }
+}
+
+module.exports = { createEvent , getCoordinatorEvents , singleEvent }
