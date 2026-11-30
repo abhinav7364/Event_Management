@@ -1,7 +1,7 @@
 const mongoose = require('mongoose')
 const coordinator = require('./coordinator')
 
-const eventSchema = mongoose.Schema({
+const eventSchema = new mongoose.Schema({
     title:{
         type:String,
         required:true

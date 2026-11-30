@@ -1,28 +1,30 @@
 const mongoose = require('mongoose')
 
-const userSchema = mongoose.Schema({
+const userSchema = new mongoose.Schema({
     username:{
         type:String,
         required:true,
         trim:true,
+    },
+    email:{
+        type:String,
+        required:true,
+        trim:true,
+        lowercase:true,
+        unique:true
+    },
+    password:{
+        type:String,
+        required:true    
     },
     role:{
         type:String,
         required:true,
         default:"user",
         enum: ["student", "coordinator", "collegeAdmin", "platformAdmin"]
-    },
-    email:{
-        type:String,
-        required:true,
-        unique:true
-    },
-    password:{
-        type:String,
-        required:true,
-    },
+    },    
     college:{
-        type:objectId,
+        type:mongoose.Schema.Types.ObjectId,
         ref:College
     },
     isActive:{
