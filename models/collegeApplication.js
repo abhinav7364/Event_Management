@@ -1,6 +1,6 @@
 const mongoose = require('mongoose')
 
-const applicationSchema = mongoose.Schema({
+const applicationSchema = new mongoose.Schema({
     collegeName:{
         type:String,
     },
@@ -18,7 +18,7 @@ const applicationSchema = mongoose.Schema({
         enum: ["pending", "approved", "rejected"],
         default: "pending"
     }
-})
+});
 
 module.exports = mongoose.model('collegeApplication', applicationSchema)
 

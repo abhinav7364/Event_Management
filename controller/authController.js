@@ -43,7 +43,7 @@ const refreshAccessToken = (req,res)=>{
     }
 }
 
-const registerUser = async(req,res)=>{
+const registerStudent = async(req,res)=>{
 
     const { username , email ,  password , } = req.body
 
@@ -77,7 +77,7 @@ const registerUser = async(req,res)=>{
         refreshtoken
     })
 
-    console.log("user created")
+    console.log("Account created")
 }
 
 const userLogin = async(req,res)=>{
@@ -90,8 +90,6 @@ const userLogin = async(req,res)=>{
             message:"Invalid Credentials"
         })
     }
-
-
 
     const ispassword = await bcrypt.compare(password, userExist.password)
 
@@ -133,7 +131,7 @@ const registerCoordinator = async(req,res)=>{
         })
     }
 
-    const role = 'student'
+    const role = 'coordinator'
 
     const hashpassword = await bcrypt.hash(password, 10)
     const newCoordinator = await Coordinator.create({
@@ -206,10 +204,10 @@ const login = async(req,res)=>{
         let account = await User.findOne({email})
         
 
-        if(!account){
-            account = await Coordinator.findOne({email})
-            // role = account.role
-        }
+        // if(!account){
+        //     account = await Coordinator.findOne({email})
+        //     role = account.role
+        // }
 
         if(!account){
             return res.status(400).json({
@@ -260,4 +258,4 @@ const login = async(req,res)=>{
     }
 }
 
-module.exports = { registerUser , userLogin , registerCoordinator , coordinatorLogin , refreshAccessToken, login }
+module.exports = { registerStudent , userLogin , registerCoordinator , coordinatorLogin , refreshAccessToken , login }

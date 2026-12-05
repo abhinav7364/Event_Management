@@ -31,6 +31,6 @@ const coordinatorSchema = new mongoose.Schema({
     pin_code:{
         type:String,
     }
-})
+});
 
 module.exports = mongoose.model("coordinator",coordinatorSchema)
