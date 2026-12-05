@@ -14,6 +14,7 @@ app.use(cors({
 const authRouter = require('./routes/authroutes.js')
 const eventRouter = require('./routes/eventRoutes.js')
 const userRouter = require('./routes/usersRoutes.js')
+const applicationRouter = require('./routes/collegeApllicationRoutes.js')
 
 const db = require('./database/database.js')
 const coordinator = require('./models/coordinator.js')
@@ -24,9 +25,9 @@ app.get("/",(req,res,)=>{
 })
 
 //Routes
-app.use('/api/auth',authRouter)
-app.use('/api/events',eventRouter)
-app.use('/api/admin/college-application')
+app.use('/api/auth', authRouter)
+app.use('/api/events', eventRouter)
+app.use('/api/admin/', applicationRouter)
 // app.use('/home/api/users',userRouter)
 
 
