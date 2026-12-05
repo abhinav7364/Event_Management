@@ -18,19 +18,39 @@ const userRouter = require('./routes/usersRoutes.js')
 const db = require('./database/database.js')
 const coordinator = require('./models/coordinator.js')
 
-db()
 
 app.get("/",(req,res,)=>{
     res.send("Welcome to glory")
 })
 
-app.use('/',authRouter)
-app.use('/home/api',eventRouter)
+//Routes
+app.use('/api/auth',authRouter)
+app.use('/api/events',eventRouter)
+app.use('/api/admin/college-application')
 // app.use('/home/api/users',userRouter)
+
+
+//Undefined Routes
+app.use((req,res) => {
+    res.status(404).json({
+        message:"Page Not Found"
+    })
+})
 
 
 const port = process.env.PORT || 3000
 
-app.listen(port,()=>{
-    console.log(`Server is now listening to http://localhost:${port}`)
-})
+const startServer = async ()=>{
+    try{
+
+        await db()
+        app.listen(port,()=>{
+            console.log(`Server is now listening to http://localhost:${port}`)
+        })
+    }
+    catch(err){
+        console.log(err)
+    }
+}
+
+startServer()
