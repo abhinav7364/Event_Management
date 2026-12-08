@@ -5,23 +5,23 @@ const utils = require('../utils/generateToken')
 const jwt = require('jsonwebtoken')
 
 
-const refreshAccessToken = (req,res)=>{
-    try{
+const refreshAccessToken = (req, res) => {
+    try {
         const refresh = req.body.refreshtoken;
 
-        if(!refresh){
+        if (!refresh) {
             return res.status(404).json({
-                message:"Token is required",
+                message: "Token is required",
             })
         }
 
         const decode = jwt.verify(
-            refresh , process.env.JWT_REFRESH_SECRET
+            refresh, process.env.JWT_REFRESH_SECRET
         )
 
-        if(decode.type !== "refresh"){
+        if (decode.type !== "refresh") {
             return res.status(401).json({
-                message:"Invalid refresh token"
+                message: "Invalid refresh token"
             })
         }
 
@@ -29,29 +29,29 @@ const refreshAccessToken = (req,res)=>{
             decode.id,
             decode.role
         )
-        
+
         res.status(200).json({
             accesstoken
         })
     }
-    catch(error){
+    catch (error) {
         console.error(error)
 
         return res.status(401).json({
-            message:"Invalid or expired refresh token",
+            message: "Invalid or expired refresh token",
         })
     }
 }
 
-const registerStudent = async(req,res)=>{
+const registerStudent = async (req, res) => {
 
-    const { username , email ,  password , } = req.body
+    const { username, email, password, } = req.body
 
-    const userExist = await User.findOne({email})
+    const userExist = await User.findOne({ email })
 
-    if(userExist){
+    if (userExist) {
         return res.status(400).json({
-            message:"User already Exists"
+            message: "User already Exists"
         })
     }
 
@@ -72,7 +72,7 @@ const registerStudent = async(req,res)=>{
     )
 
     res.status(200).json({
-        message:"User created",
+        message: "User created",
         accesstoken,
         refreshtoken
     })
@@ -80,20 +80,20 @@ const registerStudent = async(req,res)=>{
     console.log("Account created")
 }
 
-const userLogin = async(req,res)=>{
+const userLogin = async (req, res) => {
     const { email, password, } = req.body
 
-    const userExist = await User.findOne({email})
+    const userExist = await User.findOne({ email })
 
-    if(!userExist){
+    if (!userExist) {
         return res.status(400).json({
-            message:"Invalid Credentials"
+            message: "Invalid Credentials"
         })
     }
 
     const ispassword = await bcrypt.compare(password, userExist.password)
 
-    if(ispassword){
+    if (ispassword) {
 
         const accesstoken = utils.generateAccessToken(
             userExist._id,
@@ -105,29 +105,29 @@ const userLogin = async(req,res)=>{
         )
 
         return res.status(200).json({
-            message:"Login Succesful",
+            message: "Login Succesful",
             accesstoken,
             refreshtoken
         })
     }
 
-     res.status(400).json({
-        message:"Invalid Credentials"
+    res.status(400).json({
+        message: "Invalid Credentials"
     })
 }
 
 // coordinator 
 
-const registerCoordinator = async(req,res)=>{
-    const { username , email,  password  } = req.body
+const registerCoordinator = async (req, res) => {
+    const { username, email, password } = req.body
 
-    const coordinatorExist = await Coordinator.findOne({email})
+    const coordinatorExist = await Coordinator.findOne({ email })
 
-    if(coordinatorExist){
+    if (coordinatorExist) {
         console.log("user already exsits")
 
         return res.status(400).json({
-            message:"User already Exists"
+            message: "User already Exists"
         })
     }
 
@@ -147,31 +147,31 @@ const registerCoordinator = async(req,res)=>{
         role
     )
 
-    
+
     res.status(200).json({
-        message:"User created",
-        username:newCoordinator.username,
+        message: "User created",
+        username: newCoordinator.username,
         accesstoken,
         refreshtoken
     })
 }
 
-const coordinatorLogin = async(req,res)=>{
+const coordinatorLogin = async (req, res) => {
     const { email, password } = req.body
 
-    const coordinatorExist = await Coordinator.findOne({email})
+    const coordinatorExist = await Coordinator.findOne({ email })
 
-    if(!coordinatorExist){
+    if (!coordinatorExist) {
         return res.status(400).json({
-            message:"Invalid Credentials"
+            message: "Invalid Credentials"
         })
     }
 
     const ispassword = await bcrypt.compare(password, coordinatorExist.password)
 
-    if(!ispassword){
+    if (!ispassword) {
         return res.status(400).json({
-            message:"Invalid Credentials"
+            message: "Invalid Credentials"
         })
     }
 
@@ -183,7 +183,7 @@ const coordinatorLogin = async(req,res)=>{
     )
 
     return res.status(200).json({
-        message:"Login Successful",
+        message: "Login Successful",
         accesstoken,
         refreshtoken
     })
@@ -191,71 +191,77 @@ const coordinatorLogin = async(req,res)=>{
 
 // Login
 
-const login = async(req,res)=>{
-    try{
-        const { email, password } = req.body
 
-        if( !email || !password ){
+const login = async (req, res) => {
+    try {
+        const { email, password } = req.body;
+
+        if (!email || !password) {
             return res.status(400).json({
-                message:"Email and password are required"
-            })
+                message: "Email and password are required"
+            });
         }
 
-        let account = await User.findOne({email})
-        
+        const account = await User.findOne({
+            email: email.toLowerCase().trim()
+        });
 
-        // if(!account){
-        //     account = await Coordinator.findOne({email})
-        //     role = account.role
-        // }
-
-        if(!account || !account.password){
+        if (!account || !account.password) {
             return res.status(400).json({
-                message:"Invalid Credenatials"
-            })
+                message: "Invalid Credentials"
+            });
         }
 
-        const ispassword = await bcrypt.compare(
-            password,account.password
-        )
-
-        if(!ispassword){
-            return res.status(400).json({
-                message:"Invalid Credentials"
-            })
+        if (!account.isActive) {
+            return res.status(403).json({
+                message: "Your account is inactive"
+            });
         }
 
-        let role = account.role
+        if (!account.isPasswordSet) {
+            return res.status(403).json({
+                message: "Please complete your password setup"
+            });
+        }
+
+        const isPassword = await bcrypt.compare(
+            password,
+            account.password
+        );
+
+        if (!isPassword) {
+            return res.status(400).json({
+                message: "Invalid Credentials"
+            });
+        }
+
+        const role = account.role;
 
         const accesstoken = utils.generateAccessToken(
             account._id,
             role
-        )
+        );
 
         const refreshtoken = utils.generateRefreshToken(
             account._id,
             role
-        )
+        );
 
-
-        res.status(200).json({
-            message:"Login Successful",
+        return res.status(200).json({
+            message: "Login Successful",
             role,
             accesstoken,
             refreshtoken
-        })
+        });
 
-        console.log("Login Successful")
+    } catch (error) {
+        console.error(error);
 
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
     }
+};
 
-    catch(error){
-        console.error(error)
 
-        res.status(500).json({
-            message:"Something went wrong"
-        })
-    }
-}
-
-module.exports = { registerStudent , userLogin , registerCoordinator , coordinatorLogin , refreshAccessToken , login }
+module.exports = { registerStudent, userLogin, registerCoordinator, coordinatorLogin, refreshAccessToken, login }
