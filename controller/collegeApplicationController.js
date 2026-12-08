@@ -1,4 +1,5 @@
 const collegeApplication = require("../models/collegeApplication");
+const { findById, findByIdAndUpdate } = require("../models/user");
 
 
 const collegeRegister = async(req,res)=>{
@@ -20,5 +21,26 @@ const collegeRegister = async(req,res)=>{
     }
 }
 
-module.exports = { collegeRegister }
+const applicationApproved = async (req,res) => {
+    try{
+        const applicationId = req.params.id
+        const application = findByIdAndUpdate(applicationId, {status:Approved})
+
+    }
+    catch(err){
+        console.log(err);        
+    }
+}
+
+const applicationReject = async (req,res) => {
+    try{
+        const applicationId = req.params.id
+        const application = findByIdAndUpdate(applicationId, {status:Rejected})
+
+    }
+    catch(err){
+        console.log(err);        
+    }
+}
+module.exports = { collegeRegister , applicationApproved , applicationReject }
 

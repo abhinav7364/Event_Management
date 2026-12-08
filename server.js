@@ -17,8 +17,6 @@ const userRouter = require('./routes/usersRoutes.js')
 const applicationRouter = require('./routes/collegeApllicationRoutes.js')
 
 const db = require('./database/database.js')
-const coordinator = require('./models/coordinator.js')
-
 
 app.get("/",(req,res,)=>{
     res.send("Welcome to glory")
