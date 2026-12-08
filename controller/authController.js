@@ -134,41 +134,59 @@ const userLogin = async (req, res) => {
 // coordinator 
 
 const registerCoordinator = async (req, res) => {
-    const { username, email, password } = req.body
+    try {
+        const { username, email, password } = req.body || {}
 
-    const coordinatorExist = await Coordinator.findOne({ email })
+        if (!username || !email || !password) {
+            return res.status(400).json({
+                message: "All fields are required"
+            })
+        }
 
-    if (coordinatorExist) {
-        console.log("user already exsits")
+        const normalizedEmail = email.trim().toLowerCase()
+        const coordinatorExist = await User.findOne({ email: normalizedEmail })
 
-        return res.status(400).json({
-            message: "User already Exists"
+        if (coordinatorExist) {
+            console.log("user already exsits")
+
+            return res.status(400).json({
+                message: "User already Exists"
+            })
+        }
+
+        const role = 'coordinator'
+
+        const hashpassword = await bcrypt.hash(password, 10)
+        const newCoordinator = await User.create({
+            username,
+            role,
+            email: normalizedEmail,
+            password: hashpassword,
+            isPasswordSet: true
+        })
+
+        const accesstoken = utils.generateAccessToken(
+            newCoordinator._id,
+            role
+        )
+        const refreshtoken = utils.generateRefreshToken(
+            newCoordinator._id,
+            role
+        )
+
+        res.status(200).json({
+            message: "User created",
+            username: newCoordinator.username,
+            accesstoken,
+            refreshtoken
         })
     }
-
-    const role = 'coordinator'
-
-    const hashpassword = await bcrypt.hash(password, 10)
-    const newCoordinator = await Coordinator.create({
-        username, role, email, password: hashpassword,
-    })
-
-    const accesstoken = utils.generateAccessToken(
-        newCoordinator._id,
-        role
-    )
-    const refreshtoken = utils.generateRefreshToken(
-        newCoordinator._id,
-        role
-    )
-
-
-    res.status(200).json({
-        message: "User created",
-        username: newCoordinator.username,
-        accesstoken,
-        refreshtoken
-    })
+    catch (error) {
+        console.error(error)
+        res.status(500).json({
+            message: "Something went wrong"
+        })
+    }
 }
 
 const coordinatorLogin = async (req, res) => {
