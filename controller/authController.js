@@ -43,42 +43,57 @@ const refreshAccessToken = (req, res) => {
     }
 }
 
+
 const registerStudent = async (req, res) => {
+    try {
+        const { username, email, password } = req.body;
 
-    const { username, email, password, } = req.body
+        if (!username || !email || !password) {
+            return res.status(400).json({
+                message: "All fields are required"
+            });
+        }
 
-    const userExist = await User.findOne({ email })
+        const existingUser = await User.findOne({
+            email: email.toLowerCase().trim()
+        });
 
-    if (userExist) {
-        return res.status(400).json({
-            message: "User already Exists"
-        })
+        if (existingUser) {
+            return res.status(409).json({
+                message: "Email already registered"
+            });
+        }
+
+        const hashedPassword = await bcrypt.hash(password, 10);
+
+        const newStudent = await User.create({
+            username: username.trim(),
+            email: email.toLowerCase().trim(),
+            password: hashedPassword,
+            role: "student",
+            isActive: true,
+            isPasswordSet: true
+        });
+
+        return res.status(201).json({
+            message: "Student registered successfully",
+            user: {
+                id: newStudent._id,
+                username: newStudent.username,
+                email: newStudent.email,
+                role: newStudent.role
+            }
+        });
+
+    } catch (error) {
+        console.error("Student registration error:", error);
+
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
     }
+};
 
-    const role = 'student'
-
-    const hashpassword = await bcrypt.hash(password, 10)
-    const newUser = await User.create({
-        username, role, email, password: hashpassword,
-    })
-
-    const accesstoken = utils.generateAccessToken(
-        newUser._id,
-        role
-    )
-    const refreshtoken = utils.generateRefreshToken(
-        newUser._id,
-        role
-    )
-
-    res.status(200).json({
-        message: "User created",
-        accesstoken,
-        refreshtoken
-    })
-
-    console.log("Account created")
-}
 
 const userLogin = async (req, res) => {
     const { email, password, } = req.body
