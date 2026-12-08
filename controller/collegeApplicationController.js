@@ -1,9 +1,9 @@
 const crypto = require("crypto");
-const bcrypt = require("bcrypt");
 const mongoose = require("mongoose");
 const collegeApplication = require("../models/collegeApplication");
 const College = require("../models/college");
 const User = require("../models/user");
+const sendEmail = require("../utils/sendEmail");
 
 const collegeRegister = async (req, res) => {
     try {
@@ -53,6 +53,7 @@ const applicationApproved = async (req, res) => {
     const applicationId = req.params.id;
     let lockedApplication = null;
     let createdCollege = null;
+    let createdAdmin = null;
 
     try {
         if (!mongoose.Types.ObjectId.isValid(applicationId)) {
@@ -109,34 +110,50 @@ const applicationApproved = async (req, res) => {
             email: normalizedEmail
         });
 
-        const temporaryPassword = crypto.randomBytes(8).toString("hex");
-        const hashedPassword = await bcrypt.hash(temporaryPassword, 10);
+        const setupToken = crypto.randomBytes(32).toString("hex");
+        const hashedSetupToken = crypto.createHash("sha256").update(setupToken).digest("hex");
+        const setupExpires = new Date(Date.now() + 15 * 60 * 1000);
 
-        const collegeAdmin = await User.create({
+        createdAdmin = await User.create({
             username: existing.contactPerson,
             email: normalizedEmail,
-            password: hashedPassword,
             role: "collegeAdmin",
-            college: createdCollege._id
+            college: createdCollege._id,
+            isActive: false,
+            isPasswordSet: false,
+            passwordSetupToken: hashedSetupToken,
+            passwordSetupExpires: setupExpires
+        });
+
+        const baseUrl = process.env.FRONTEND_URL || process.env.ORIGIN || "http://localhost:5173";
+        const setupLink = `${baseUrl.replace(/\/$/, "")}/set-password/${setupToken}`;
+
+        await sendEmail({
+            to: normalizedEmail,
+            subject: "Evento - Complete Your College Admin Account Setup",
+            text: `Your college (${existing.collegeName}) has been approved on Evento. Set your password within 15 minutes using this link: ${setupLink}`,
+            html: `<p>Your college (<strong>${existing.collegeName}</strong>) has been approved on Evento.</p><p>Click the link below to set your password and activate your College Admin account (valid for 15 minutes):</p><p><a href="${setupLink}">${setupLink}</a></p>`
         });
 
         res.status(200).json({
-            message: "Application approved, college and college admin created",
+            message: "Application approved, college created, and password setup email sent",
             data: {
                 application: lockedApplication,
                 college: createdCollege,
                 collegeAdmin: {
-                    id: collegeAdmin._id,
-                    username: collegeAdmin.username,
-                    email: collegeAdmin.email,
-                    role: collegeAdmin.role,
-                    college: collegeAdmin.college,
-                    temporaryPassword
+                    id: createdAdmin._id,
+                    username: createdAdmin.username,
+                    email: createdAdmin.email,
+                    role: createdAdmin.role,
+                    college: createdAdmin.college
                 }
             }
         });
     }
     catch (err) {
+        if (createdAdmin) {
+            await User.findByIdAndDelete(createdAdmin._id).catch(() => {});
+        }
         if (createdCollege) {
             await College.findByIdAndDelete(createdCollege._id).catch(() => {});
         }

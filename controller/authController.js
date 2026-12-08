@@ -209,7 +209,7 @@ const login = async(req,res)=>{
         //     role = account.role
         // }
 
-        if(!account){
+        if(!account || !account.password){
             return res.status(400).json({
                 message:"Invalid Credenatials"
             })

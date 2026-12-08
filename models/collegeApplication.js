@@ -1,24 +1,33 @@
 const mongoose = require('mongoose')
 
 const applicationSchema = new mongoose.Schema({
-    collegeName:{
-        type:String,
+    collegeName: {
+        type: String,
+        required: true,
+        trim: true
     },
-    officialEmail:{
-        type:String
+    officialEmail: {
+        type: String,
+        required: true,
+        trim: true,
+        lowercase: true
     },
-    address:{ 
-        type:String
+    address: {
+        type: String,
+        required: true,
+        trim: true
     },
-    contactPerson:{ 
-        type:String
+    contactPerson: {
+        type: String,
+        required: true,
+        trim: true
     },
     status: {
         type: String,
         enum: ["pending", "approved", "rejected"],
         default: "pending"
     }
-});
+}, { timestamps: true });
 
 module.exports = mongoose.model('collegeApplication', applicationSchema)
 

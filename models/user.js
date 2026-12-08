@@ -15,7 +15,9 @@ const userSchema = new mongoose.Schema({
     },
     password:{
         type:String,
-        required:true    
+        required:function(){
+            return this.isPasswordSet
+        }
     },
     role:{
         type:String,
@@ -29,6 +31,16 @@ const userSchema = new mongoose.Schema({
     isActive:{
         type:Boolean,
         default:true
+    },
+    passwordSetupToken:{
+        type:String
+    },
+    passwordSetupExpires:{
+        type:Date
+    },
+    isPasswordSet:{
+        type:Boolean,
+        default:false
     }
 })
 

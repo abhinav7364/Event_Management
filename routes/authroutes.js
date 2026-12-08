@@ -4,6 +4,7 @@ const { userLogin } = require('../controller/authController')
 const { registerCoordinator } = require('../controller/authController')
 const { coordinatorLogin } = require('../controller/authController')
 const { login } = require('../controller/authController')
+const { verifySetupToken, setCollegeAdminPassword } = require('../controller/passwordSetupController')
 
 const router = express.Router()
 
@@ -14,5 +15,8 @@ router.post('/coordinator/register',registerCoordinator)
 
 router.post('/coordinator/login',coordinatorLogin)
 router.post('/user/login',userLogin)
+
+router.get('/verify-setup/:token', verifySetupToken)
+router.post('/set-password/:token', setCollegeAdminPassword)
 
 module.exports = router
