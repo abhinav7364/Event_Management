@@ -395,15 +395,24 @@ const revokeInvitation = async (req, res) => {
             return res.status(404).json({ message: 'Invitation not found' });
         }
 
-        if (existing.status !== 'pending') {
-            return res.status(400).json({ message: `Cannot revoke an invitation with status "${existing.status}"` });
+        const now = new Date();
+        if (existing.status !== 'pending' || new Date(existing.expiresAt) <= now) {
+            return res.status(409).json({
+                message: 'Invitation has already been accepted, revoked, or expired'
+            });
         }
 
         const revoked = await Invitation.findOneAndUpdate(
-            { _id: invitationId, team: teamId, status: 'pending' },
-            { status: 'revoked', revokedAt: new Date() },
+            { _id: invitationId, team: teamId, status: 'pending', expiresAt: { $gt: now } },
+            { status: 'revoked', revokedAt: now },
             { new: true }
         );
+
+        if (!revoked) {
+            return res.status(409).json({
+                message: 'Invitation has already been accepted, revoked, or expired'
+            });
+        }
 
         return res.status(200).json({
             message: 'Invitation revoked successfully',

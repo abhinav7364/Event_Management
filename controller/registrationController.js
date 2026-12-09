@@ -19,73 +19,79 @@ const buildActiveSeatFilter = (eventId, now) => ({
 /**
  * Atomically expires stale pending holds for an event and releases their reserved capacity.
  */
-const releaseExpiredHolds = async (eventId, now) => {
+const releaseExpiredHolds = async (eventId, now, session) => {
     const expiredHolds = await Registration.find({
         event: eventId,
         status: 'pending',
         holdExpiresAt: { $lte: now }
-    }).select('_id registrationType seatCount participants');
+    })
+        .select('_id registrationType seatCount participants')
+        .session(session);
 
     for (const hold of expiredHolds) {
         const transitioned = await Registration.findOneAndUpdate(
             { _id: hold._id, status: 'pending' },
             { status: 'expired', holdExpiresAt: null },
-            { new: true }
+            { new: true, session }
         );
 
         if (transitioned) {
             const seats = hold.seatCount || (Array.isArray(hold.participants) ? hold.participants.length : 1);
             const teams = hold.registrationType === 'team' ? 1 : 0;
-            await Event.findByIdAndUpdate(eventId, {
-                $inc: { reservedParticipants: -seats, reservedTeams: -teams }
-            });
+            await Event.findByIdAndUpdate(
+                eventId,
+                { $inc: { reservedParticipants: -seats, reservedTeams: -teams } },
+                { session }
+            );
         }
     }
 };
 
 /**
- * Registers an active student (individually or via a team) for a published event,
+ * Registers an active student (individually or via a team) for a published event inside a MongoDB transaction,
  * enforcing eligibility, participation rules, duplicate prevention, atomic capacity reservation,
  * and a 10-minute temporary seat hold for paid events.
  */
 const createRegistration = async (req, res) => {
-    let reservedEventId = null;
-    let seatDelta = 0;
-    let teamDelta = 0;
+    const { eventId, event: eventField, teamId, registrationType: requestedType } = req.body || {};
+    const targetEventId = eventId || eventField;
 
+    if (!targetEventId) {
+        return res.status(400).json({
+            message: 'eventId is required'
+        });
+    }
+
+    if (!mongoose.Types.ObjectId.isValid(targetEventId)) {
+        return res.status(400).json({
+            message: 'Invalid event ID'
+        });
+    }
+
+    const session = await mongoose.startSession();
     try {
-        const { eventId, event: eventField, teamId, registrationType: requestedType } = req.body || {};
-        const targetEventId = eventId || eventField;
+        session.startTransaction();
 
-        if (!targetEventId) {
-            return res.status(400).json({
-                message: 'eventId is required'
-            });
-        }
-
-        if (!mongoose.Types.ObjectId.isValid(targetEventId)) {
-            return res.status(400).json({
-                message: 'Invalid event ID'
-            });
-        }
-
-        const student = await User.findOne({ _id: req.user.id, role: 'student', isActive: true });
+        const student = await User.findOne({ _id: req.user.id, role: 'student', isActive: true }).session(session);
         if (!student) {
+            await session.abortTransaction();
             return res.status(403).json({
                 message: 'Active student account required'
             });
         }
 
-        const targetEvent = await Event.findOne({ _id: targetEventId, status: 'published' });
+        const targetEvent = await Event.findOne({ _id: targetEventId, status: 'published' }).session(session);
         if (!targetEvent) {
+            await session.abortTransaction();
             return res.status(404).json({
                 message: 'Published event not found'
             });
         }
 
         if (targetEvent.fest) {
-            const festPublished = await Fest.exists({ _id: targetEvent.fest, status: 'published' });
+            const festPublished = await Fest.exists({ _id: targetEvent.fest, status: 'published' }).session(session);
             if (!festPublished) {
+                await session.abortTransaction();
                 return res.status(404).json({
                     message: 'Published event not found'
                 });
@@ -94,11 +100,13 @@ const createRegistration = async (req, res) => {
 
         const now = new Date();
         if (targetEvent.registrationOpenDate && now < new Date(targetEvent.registrationOpenDate)) {
+            await session.abortTransaction();
             return res.status(400).json({
                 message: 'Registration has not opened yet for this event'
             });
         }
         if (targetEvent.registrationCloseDate && now > new Date(targetEvent.registrationCloseDate)) {
+            await session.abortTransaction();
             return res.status(400).json({
                 message: 'Registration has closed for this event'
             });
@@ -106,12 +114,14 @@ const createRegistration = async (req, res) => {
 
         const registrationType = requestedType || (teamId ? 'team' : 'individual');
         if (!['individual', 'team'].includes(registrationType)) {
+            await session.abortTransaction();
             return res.status(400).json({
                 message: 'registrationType must be "individual" or "team"'
             });
         }
 
         if (targetEvent.participationType !== 'both' && targetEvent.participationType !== registrationType) {
+            await session.abortTransaction();
             return res.status(400).json({
                 message: `This event only allows ${targetEvent.participationType} registration`
             });
@@ -123,25 +133,29 @@ const createRegistration = async (req, res) => {
 
         if (registrationType === 'team') {
             if (!teamId || !mongoose.Types.ObjectId.isValid(teamId)) {
+                await session.abortTransaction();
                 return res.status(400).json({
                     message: 'Valid teamId is required for team registration'
                 });
             }
 
-            const team = await Team.findById(teamId);
+            const team = await Team.findById(teamId).session(session);
             if (!team) {
+                await session.abortTransaction();
                 return res.status(404).json({
                     message: 'Team not found'
                 });
             }
 
             if (String(team.event) !== String(targetEvent._id)) {
+                await session.abortTransaction();
                 return res.status(400).json({
                     message: 'Team does not belong to this event'
                 });
             }
 
             if (String(team.leader) !== String(student._id)) {
+                await session.abortTransaction();
                 return res.status(403).json({
                     message: 'Only the team leader can submit team registration'
                 });
@@ -151,12 +165,14 @@ const createRegistration = async (req, res) => {
             const minSize = targetEvent.minTeamSize || 1;
             const maxSize = targetEvent.maxTeamSize || team.intendedSize;
             if (team.intendedSize < minSize || (targetEvent.maxTeamSize && team.intendedSize > maxSize)) {
+                await session.abortTransaction();
                 return res.status(400).json({
                     message: `Team intendedSize must be between ${minSize} and ${maxSize}`
                 });
             }
 
             if (team.members.length > team.intendedSize) {
+                await session.abortTransaction();
                 return res.status(400).json({
                     message: 'Team members cannot exceed intendedSize'
                 });
@@ -167,24 +183,24 @@ const createRegistration = async (req, res) => {
             seatCount = team.intendedSize;
         }
 
-        await releaseExpiredHolds(targetEvent._id, now);
+        await releaseExpiredHolds(targetEvent._id, now, session);
 
         const activeFilter = buildActiveSeatFilter(targetEvent._id, now);
 
         const duplicate = await Registration.exists({
             ...activeFilter,
             participants: { $in: participantIds }
-        });
+        }).session(session);
 
         if (duplicate) {
+            await session.abortTransaction();
             return res.status(409).json({
                 message: 'One or more participants are already registered or holding a seat for this event'
             });
         }
 
-        // Atomically reserve participant and team capacity on the Event document
-        seatDelta = seatCount;
-        teamDelta = registrationType === 'team' ? 1 : 0;
+        const seatDelta = seatCount;
+        const teamDelta = registrationType === 'team' ? 1 : 0;
 
         const capacityFilter = { _id: targetEvent._id, status: 'published' };
         const exprConditions = [];
@@ -208,24 +224,21 @@ const createRegistration = async (req, res) => {
         const reservedEvent = await Event.findOneAndUpdate(
             capacityFilter,
             { $inc: { reservedParticipants: seatDelta, reservedTeams: teamDelta } },
-            { new: true }
+            { new: true, session }
         );
 
         if (!reservedEvent) {
-            seatDelta = 0;
-            teamDelta = 0;
+            await session.abortTransaction();
             return res.status(409).json({
                 message: 'Event capacity has been reached'
             });
         }
 
-        reservedEventId = targetEvent._id;
-
         const shouldHold = Boolean(targetEvent.isPaid);
         const status = shouldHold ? 'pending' : 'confirmed';
         const holdExpiresAt = shouldHold ? new Date(now.getTime() + HOLD_DURATION_MS) : null;
 
-        const registration = await Registration.create({
+        const [registration] = await Registration.create([{
             event: targetEvent._id,
             college: targetEvent.college,
             registrationType,
@@ -235,7 +248,9 @@ const createRegistration = async (req, res) => {
             seatCount,
             status,
             holdExpiresAt
-        });
+        }], { session });
+
+        await session.commitTransaction();
 
         return res.status(201).json({
             message: shouldHold
@@ -244,10 +259,8 @@ const createRegistration = async (req, res) => {
             data: registration
         });
     } catch (err) {
-        if (reservedEventId && (seatDelta > 0 || teamDelta > 0)) {
-            await Event.findByIdAndUpdate(reservedEventId, {
-                $inc: { reservedParticipants: -seatDelta, reservedTeams: -teamDelta }
-            }).catch(() => {});
+        if (session.inTransaction()) {
+            await session.abortTransaction();
         }
 
         if (err && err.code === 11000) {
@@ -260,6 +273,8 @@ const createRegistration = async (req, res) => {
         return res.status(500).json({
             message: 'Something went wrong'
         });
+    } finally {
+        await session.endSession();
     }
 };
 

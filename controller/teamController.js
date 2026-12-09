@@ -1,6 +1,7 @@
 const mongoose = require('mongoose');
 const Team = require('../models/team');
 const Registration = require('../models/registration');
+const Invitation = require('../models/invitation');
 const Event = require('../models/event');
 const Fest = require('../models/fest');
 const User = require('../models/user');
@@ -351,6 +352,30 @@ const updateTeam = async (req, res) => {
                 return res.status(409).json({ message: 'One or more members are already in another team for this event' });
             }
 
+            const registeredElsewhere = await Registration.exists({
+                event: targetEvent._id,
+                team: { $ne: team._id },
+                $or: [
+                    { status: 'confirmed' },
+                    { status: 'pending', holdExpiresAt: { $gt: now } }
+                ],
+                participants: { $in: members }
+            }).session(session);
+            if (registeredElsewhere) {
+                await session.abortTransaction();
+                return res.status(409).json({ message: 'One or more members are already registered for this event' });
+            }
+
+            const newMemberSet = new Set(members.map(String));
+            const removedMemberIds = team.members.filter((m) => !newMemberSet.has(String(m)));
+            if (removedMemberIds.length > 0) {
+                await Invitation.updateMany(
+                    { team: team._id, invitedStudent: { $in: removedMemberIds }, status: 'pending' },
+                    { status: 'revoked', revokedAt: now },
+                    { session }
+                );
+            }
+
             team.members = members;
         }
 
@@ -435,6 +460,12 @@ const removeTeamMember = async (req, res) => {
         }
 
         team.members = team.members.filter((m) => String(m) !== String(memberId));
+
+        await Invitation.updateMany(
+            { team: team._id, invitedStudent: memberId, status: 'pending' },
+            { status: 'revoked', revokedAt: now },
+            { session }
+        );
 
         const syncResult = await syncRegistrationForTeam(team, targetEvent, now, session);
         if (!syncResult.ok) {
@@ -539,6 +570,26 @@ const replaceTeamMember = async (req, res) => {
             await session.abortTransaction();
             return res.status(409).json({ message: 'Replacement student is already in another team for this event' });
         }
+
+        const registeredElsewhere = await Registration.exists({
+            event: targetEvent._id,
+            team: { $ne: team._id },
+            $or: [
+                { status: 'confirmed' },
+                { status: 'pending', holdExpiresAt: { $gt: now } }
+            ],
+            participants: newStudent._id
+        }).session(session);
+        if (registeredElsewhere) {
+            await session.abortTransaction();
+            return res.status(409).json({ message: 'Replacement student is already registered for this event' });
+        }
+
+        await Invitation.updateMany(
+            { team: team._id, invitedStudent: memberId, status: 'pending' },
+            { status: 'revoked', revokedAt: now },
+            { session }
+        );
 
         team.members = team.members.map((m) => (String(m) === String(memberId) ? newStudent._id : m));
 
