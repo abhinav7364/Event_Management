@@ -1,5 +1,5 @@
-const crypto = require('crypto')
 const User = require('../models/user')
+const College = require('../models/college')
 const Coordinator = require('../models/coordinator')
 const bcrypt = require('bcrypt')
 const utils = require('../utils/generateToken')
@@ -254,24 +254,36 @@ const login = async (req, res) => {
 
 
 /**
- * Generates a unique username from the coordinator's name by appending a random hex suffix.
+ * Generates a sequential coordinator username in the format EVT-<COLLEGE_ID>-COORD<SERIAL> (e.g. EVT-CNT1001-COORD001).
  */
-const generateUniqueUsername = async (name) => {
-    const base = name
-        .trim()
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, "_")
-        .replace(/^_+|_+$/g, "")
-        .slice(0, 16) || "coord";
+const generateCoordinatorUsername = async (college) => {
+    const prefix = `EVT-${college.collegeId}-COORD`;
+    const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-    for (let i = 0; i < 10; i++) {
-        const suffix = crypto.randomBytes(2).toString("hex");
-        const candidate = `${base}_${suffix}`;
-        const exists = await User.exists({ username: candidate });
-        if (!exists) return candidate;
+    const existingCoords = await User.find(
+        {
+            college: college._id,
+            role: "coordinator",
+            username: { $regex: `^${escapedPrefix}\\d+$` }
+        },
+        { username: 1 }
+    );
+
+    let nextSerial = 1;
+    for (const coord of existingCoords) {
+        const serial = parseInt(coord.username.slice(prefix.length), 10);
+        if (!Number.isNaN(serial) && serial >= nextSerial) {
+            nextSerial = serial + 1;
+        }
     }
 
-    return `${base}_${Date.now().toString(36)}`;
+    let candidate = `${prefix}${String(nextSerial).padStart(3, "0")}`;
+    while (await User.exists({ username: candidate })) {
+        nextSerial += 1;
+        candidate = `${prefix}${String(nextSerial).padStart(3, "0")}`;
+    }
+
+    return candidate;
 };
 
 /**
@@ -301,7 +313,15 @@ const createCoordinator = async (req, res) => {
             });
         }
 
-        const username = await generateUniqueUsername(name);
+        const college = await College.findById(collegeAdmin.college);
+
+        if (!college) {
+            return res.status(404).json({
+                message: "College not found"
+            });
+        }
+
+        const username = await generateCoordinatorUsername(college);
         const hashedPassword = await bcrypt.hash(password, 10);
 
         const coordinator = await User.create({
