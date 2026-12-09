@@ -605,16 +605,22 @@ const verifyPayment = async (req, res) => {
     }
 };
 
+const WEBHOOK_PROCESSING_TIMEOUT_MS = 2 * 60 * 1000;
+
 /**
- * Claims a WebhookEvent record for processing, allowing retries of failed/unfinished events
- * while blocking concurrent duplicate deliveries.
+ * Claims a WebhookEvent record for processing using a processingStartedAt lock,
+ * allowing retries of failed/unfinished or stale-processing events while blocking concurrent active ones.
  */
 const claimWebhookEvent = async (eventId, eventType) => {
+    const now = new Date();
+    const staleThreshold = new Date(now.getTime() - WEBHOOK_PROCESSING_TIMEOUT_MS);
+
     try {
         const created = await WebhookEvent.create({
             eventId,
             eventType,
-            status: 'processing'
+            status: 'processing',
+            processingStartedAt: now
         });
         return { webhookEvent: created };
     } catch (err) {
@@ -623,8 +629,15 @@ const claimWebhookEvent = async (eventId, eventType) => {
         }
 
         const retried = await WebhookEvent.findOneAndUpdate(
-            { eventId, status: { $in: ['failed', 'received'] } },
-            { status: 'processing', eventType },
+            {
+                eventId,
+                $or: [
+                    { status: { $in: ['failed', 'received'] } },
+                    { status: 'processing', processingStartedAt: { $lte: staleThreshold } },
+                    { status: 'processing', processingStartedAt: null }
+                ]
+            },
+            { status: 'processing', eventType, processingStartedAt: now },
             { new: true }
         );
         if (retried) {
@@ -650,7 +663,7 @@ const processPaymentCaptured = async (paymentEntity, webhookEventId) => {
     const rzpCurrency = String(paymentEntity?.currency || '').toUpperCase();
 
     if (!orderId || !rzpPaymentId || !Number.isFinite(rzpAmount) || !rzpCurrency || paymentEntity?.status !== 'captured') {
-        await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed' });
+        await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed', processingStartedAt: null });
         return { statusCode: 400, body: { message: 'Invalid payment.captured payload' } };
     }
 
@@ -665,246 +678,270 @@ const processPaymentCaptured = async (paymentEntity, webhookEventId) => {
 
         if (!payment) {
             await session.abortTransaction();
-            await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed' });
+            await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed', processingStartedAt: null });
             return { statusCode: 500, body: { message: 'Matching payment record not found; retry later' } };
         }
 
         if (payment.amount !== rzpAmount || payment.currency !== rzpCurrency) {
             await session.abortTransaction();
-            await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed' });
+            await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed', processingStartedAt: null });
             return { statusCode: 400, body: { message: 'Webhook payment amount or currency mismatch' } };
         }
 
         const registration = await Registration.findById(payment.registration).session(session);
         if (!registration) {
             await session.abortTransaction();
-            await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed' });
+            await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed', processingStartedAt: null });
             return { statusCode: 500, body: { message: 'Associated registration not found' } };
         }
 
-        if (payment.status === 'successful' && payment.gatewayPaymentId === rzpPaymentId) {
-            await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'processed' }, { session });
-            await session.commitTransaction();
-            return { statusCode: 200, body: { received: true, status: 'processed', message: 'Payment already confirmed' } };
-        }
+            if (payment.status === 'successful') {
+                if (payment.gatewayPaymentId === rzpPaymentId) {
+                    await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'processed', processingStartedAt: null }, { session });
+                    await session.commitTransaction();
+                    return { statusCode: 200, body: { received: true, status: 'processed', message: 'Payment already confirmed' } };
+                }
 
-        const now = new Date();
-        const isHoldInvalid =
-            registration.status !== 'pending' ||
-            (registration.holdExpiresAt && new Date(registration.holdExpiresAt) <= now);
+                await session.abortTransaction();
+                await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed', processingStartedAt: null });
+                return {
+                    statusCode: 409,
+                    body: { message: 'Payment is already marked successful with a different gatewayPaymentId; investigation required' }
+                };
+            }
 
-        if (isHoldInvalid) {
-            if (registration.status === 'pending') {
-                const expiredReg = await Registration.findOneAndUpdate(
-                    { _id: registration._id, status: 'pending' },
-                    { status: 'expired', holdExpiresAt: null },
-                    { new: true, session }
-                );
-                if (expiredReg) {
-                    const seats = expiredReg.seatCount || (Array.isArray(expiredReg.participants) ? expiredReg.participants.length : 1);
-                    const teams = expiredReg.registrationType === 'team' ? 1 : 0;
-                    const updatedEvent = await Event.findByIdAndUpdate(
-                        expiredReg.event,
-                        { $inc: { reservedParticipants: -seats, reservedTeams: -teams } },
+            const now = new Date();
+            const isHoldInvalid =
+                registration.status !== 'pending' ||
+                (registration.holdExpiresAt && new Date(registration.holdExpiresAt) <= now);
+
+            if (isHoldInvalid) {
+                if (registration.status === 'pending') {
+                    const expiredReg = await Registration.findOneAndUpdate(
+                        { _id: registration._id, status: 'pending' },
+                        { status: 'expired', holdExpiresAt: null },
                         { new: true, session }
                     );
-                    if (!updatedEvent) {
-                        throw new Error(`Associated event ${expiredReg.event} not found while releasing expired hold`);
+                    if (expiredReg) {
+                        const seats = expiredReg.seatCount || (Array.isArray(expiredReg.participants) ? expiredReg.participants.length : 1);
+                        const teams = expiredReg.registrationType === 'team' ? 1 : 0;
+                        const updatedEvent = await Event.findByIdAndUpdate(
+                            expiredReg.event,
+                            { $inc: { reservedParticipants: -seats, reservedTeams: -teams } },
+                            { new: true, session }
+                        );
+                        if (!updatedEvent) {
+                            throw new Error(`Associated event ${expiredReg.event} not found while releasing expired hold`);
+                        }
                     }
                 }
+
+                if (payment.status !== 'refunded') {
+                const flaggedPayment = await Payment.findOneAndUpdate(
+                        { _id: payment._id, status: { $in: ['created', 'pending', 'failed'] } },
+                        {
+                            status: 'successful',
+                            gatewayPaymentId: rzpPaymentId,
+                            needsRefund: true,
+                            reconciliationNote: 'Webhook payment.captured received after hold expired or registration no longer pending'
+                        },
+                        { new: true, session }
+                    );
+                    if (!flaggedPayment) {
+                        await session.abortTransaction();
+                        await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed', processingStartedAt: null });
+                        return { statusCode: 500, body: { message: 'Failed to flag late payment for refund; retryable' } };
+                    }
+                }
+
+                await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'processed', processingStartedAt: null }, { session });
+                await session.commitTransaction();
+                return { statusCode: 200, body: { received: true, status: 'processed', needsRefund: true } };
             }
 
-            if (payment.status !== 'refunded') {
-                await Payment.findOneAndUpdate(
-                    { _id: payment._id, status: { $in: ['created', 'pending', 'failed'] } },
-                    {
-                        status: 'successful',
-                        gatewayPaymentId: rzpPaymentId,
-                        needsRefund: true,
-                        reconciliationNote: 'Webhook payment.captured received after hold expired or registration no longer pending'
-                    },
-                    { new: true, session }
-                );
+        const updatedPayment = await Payment.findOneAndUpdate(
+                { _id: payment._id, status: { $in: ['created', 'pending'] } },
+                { status: 'successful', gatewayPaymentId: rzpPaymentId },
+                { new: true, session }
+            );
+            if (!updatedPayment) {
+                await session.abortTransaction();
+                await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed', processingStartedAt: null });
+                return { statusCode: 500, body: { message: 'Failed to update payment state; retryable' } };
             }
+
+        const updatedRegistration = await Registration.findOneAndUpdate(
+                { _id: registration._id, status: 'pending' },
+                { status: 'confirmed', holdExpiresAt: null },
+                { new: true, session }
+            );
+            if (!updatedRegistration) {
+                await session.abortTransaction();
+                await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed', processingStartedAt: null });
+                return { statusCode: 500, body: { message: 'Failed to confirm registration; retryable' } };
+            }
+
+            await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'processed', processingStartedAt: null }, { session });
+            await session.commitTransaction();
+
+            return { statusCode: 200, body: { received: true, status: 'processed' } };
+        } catch (err) {
+            if (session.inTransaction()) {
+                await session.abortTransaction();
+            }
+            throw err;
+        } finally {
+            await session.endSession();
+        }
+    };
+
+    /**
+     * Processes Razorpay `payment.failed` inside a MongoDB transaction without downgrading successful payments
+     * or cancelling pending registrations whose hold is still valid.
+     */
+    const processPaymentFailed = async (paymentEntity, webhookEventId) => {
+        const orderId = paymentEntity?.order_id;
+        const rzpPaymentId = paymentEntity?.id;
+
+        if (!orderId) {
+            await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed' });
+            return { statusCode: 400, body: { message: 'Invalid payment.failed payload' } };
+        }
+
+        const session = await mongoose.startSession();
+        try {
+            session.startTransaction();
+
+            const payment = await Payment.findOne({
+                gatewayOrderId: orderId,
+                gateway: 'razorpay'
+            }).session(session);
+
+            if (!payment) {
+                await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'ignored' }, { session });
+                await session.commitTransaction();
+                return { statusCode: 200, body: { received: true, status: 'ignored' } };
+            }
+
+            // Only mark created/pending payments as failed; never overwrite successful or refunded payments
+            await Payment.findOneAndUpdate(
+                { _id: payment._id, status: { $in: ['created', 'pending'] } },
+                {
+                    status: 'failed',
+                    ...(rzpPaymentId ? { gatewayPaymentId: rzpPaymentId } : {})
+                },
+                { new: true, session }
+            );
 
             await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'processed' }, { session });
             await session.commitTransaction();
-            return { statusCode: 200, body: { received: true, status: 'processed', needsRefund: true } };
+
+            return { statusCode: 200, body: { received: true, status: 'processed' } };
+        } catch (err) {
+            if (session.inTransaction()) {
+                await session.abortTransaction();
+            }
+            throw err;
+        } finally {
+            await session.endSession();
         }
+    };
 
-        await Payment.findOneAndUpdate(
-            { _id: payment._id, status: { $in: ['created', 'pending'] } },
-            { status: 'successful', gatewayPaymentId: rzpPaymentId },
-            { new: true, session }
-        );
+    /**
+     * Receives, verifies, and processes Razorpay webhook events idempotently.
+     */
+    const handleWebhook = async (req, res) => {
+        let claimedEventId = null;
 
-        await Registration.findOneAndUpdate(
-            { _id: registration._id, status: 'pending' },
-            { status: 'confirmed', holdExpiresAt: null },
-            { new: true, session }
-        );
-
-        await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'processed' }, { session });
-        await session.commitTransaction();
-
-        return { statusCode: 200, body: { received: true, status: 'processed' } };
-    } catch (err) {
-        if (session.inTransaction()) {
-            await session.abortTransaction();
-        }
-        throw err;
-    } finally {
-        await session.endSession();
-    }
-};
-
-/**
- * Processes Razorpay `payment.failed` inside a MongoDB transaction without downgrading successful payments
- * or cancelling pending registrations whose hold is still valid.
- */
-const processPaymentFailed = async (paymentEntity, webhookEventId) => {
-    const orderId = paymentEntity?.order_id;
-    const rzpPaymentId = paymentEntity?.id;
-
-    if (!orderId) {
-        await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed' });
-        return { statusCode: 400, body: { message: 'Invalid payment.failed payload' } };
-    }
-
-    const session = await mongoose.startSession();
-    try {
-        session.startTransaction();
-
-        const payment = await Payment.findOne({
-            gatewayOrderId: orderId,
-            gateway: 'razorpay'
-        }).session(session);
-
-        if (!payment) {
-            await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'ignored' }, { session });
-            await session.commitTransaction();
-            return { statusCode: 200, body: { received: true, status: 'ignored' } };
-        }
-
-        // Only mark created/pending payments as failed; never overwrite successful or refunded payments
-        await Payment.findOneAndUpdate(
-            { _id: payment._id, status: { $in: ['created', 'pending'] } },
-            {
-                status: 'failed',
-                ...(rzpPaymentId ? { gatewayPaymentId: rzpPaymentId } : {})
-            },
-            { new: true, session }
-        );
-
-        await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'processed' }, { session });
-        await session.commitTransaction();
-
-        return { statusCode: 200, body: { received: true, status: 'processed' } };
-    } catch (err) {
-        if (session.inTransaction()) {
-            await session.abortTransaction();
-        }
-        throw err;
-    } finally {
-        await session.endSession();
-    }
-};
-
-/**
- * Receives, verifies, and processes Razorpay webhook events idempotently.
- */
-const handleWebhook = async (req, res) => {
-    let claimedEventId = null;
-
-    try {
-        const signature = req.headers['x-razorpay-signature'];
-        if (!signature || typeof signature !== 'string') {
-            return res.status(400).json({ message: 'Missing Razorpay webhook signature' });
-        }
-
-        const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
-        if (!webhookSecret) {
-            return res.status(500).json({ message: 'Webhook secret is not configured' });
-        }
-
-        if (!Buffer.isBuffer(req.body)) {
-            return res.status(400).json({ message: 'Raw request body is required for webhook verification' });
-        }
-
-        const expectedSignature = crypto
-            .createHmac('sha256', webhookSecret)
-            .update(req.body)
-            .digest('hex');
-
-        const expectedBuf = Buffer.from(expectedSignature, 'utf8');
-        const providedBuf = Buffer.from(signature, 'utf8');
-        const signatureValid =
-            expectedBuf.length === providedBuf.length &&
-            crypto.timingSafeEqual(expectedBuf, providedBuf);
-
-        if (!signatureValid) {
-            return res.status(400).json({ message: 'Invalid webhook signature' });
-        }
-
-        let payload;
         try {
-            payload = JSON.parse(req.body.toString('utf8'));
-        } catch (parseErr) {
-            return res.status(400).json({ message: 'Invalid JSON webhook payload' });
+            const signature = req.headers['x-razorpay-signature'];
+            if (!signature || typeof signature !== 'string') {
+                return res.status(400).json({ message: 'Missing Razorpay webhook signature' });
+            }
+
+            const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+            if (!webhookSecret) {
+                return res.status(500).json({ message: 'Webhook secret is not configured' });
+            }
+
+            if (!Buffer.isBuffer(req.body)) {
+                return res.status(400).json({ message: 'Raw request body is required for webhook verification' });
+            }
+
+            const expectedSignature = crypto
+                .createHmac('sha256', webhookSecret)
+                .update(req.body)
+                .digest('hex');
+
+            const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+            const providedBuf = Buffer.from(signature, 'utf8');
+            const signatureValid =
+                expectedBuf.length === providedBuf.length &&
+                crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+            if (!signatureValid) {
+                return res.status(400).json({ message: 'Invalid webhook signature' });
+            }
+
+            let payload;
+            try {
+                payload = JSON.parse(req.body.toString('utf8'));
+            } catch (parseErr) {
+                return res.status(400).json({ message: 'Invalid JSON webhook payload' });
+            }
+
+            const eventId = req.headers['x-razorpay-event-id'];
+            const eventType = payload?.event;
+
+            if (!eventId || typeof eventId !== 'string' || !eventId.trim()) {
+                return res.status(400).json({ message: 'x-razorpay-event-id header is required' });
+            }
+
+            if (!eventType || typeof eventType !== 'string' || !eventType.trim()) {
+                return res.status(400).json({ message: 'Webhook event type is required' });
+            }
+
+            const normalizedEventId = eventId.trim();
+            const normalizedEventType = eventType.trim();
+
+            const claim = await claimWebhookEvent(normalizedEventId, normalizedEventType);
+
+            if (claim.duplicateStatus) {
+                return res.status(200).json({
+                    received: true,
+                    duplicate: true,
+                    status: claim.duplicateStatus,
+                    message: 'Webhook event already handled'
+                });
+            }
+
+            if (claim.inProgress) {
+                return res.status(503).json({
+                    message: 'Webhook event is currently being processed. Please retry.'
+                });
+            }
+
+            claimedEventId = claim.webhookEvent._id;
+            const paymentEntity = payload?.payload?.payment?.entity;
+
+            let result;
+            if (normalizedEventType === 'payment.captured') {
+                result = await processPaymentCaptured(paymentEntity, claimedEventId);
+            } else if (normalizedEventType === 'payment.failed') {
+                result = await processPaymentFailed(paymentEntity, claimedEventId);
+            } else {
+                await WebhookEvent.findByIdAndUpdate(claimedEventId, { status: 'ignored', processingStartedAt: null });
+                result = { statusCode: 200, body: { received: true, status: 'ignored' } };
+            }
+
+            return res.status(result.statusCode).json(result.body);
+        } catch (err) {
+            if (claimedEventId) {
+                await WebhookEvent.findByIdAndUpdate(claimedEventId, { status: 'failed', processingStartedAt: null }).catch(() => { });
+            }
+            console.error('Webhook handling error:', err);
+            return res.status(500).json({ message: 'Temporary webhook processing error' });
         }
+    };
 
-        const eventId = req.headers['x-razorpay-event-id'];
-        const eventType = payload?.event;
-
-        if (!eventId || typeof eventId !== 'string' || !eventId.trim()) {
-            return res.status(400).json({ message: 'x-razorpay-event-id header is required' });
-        }
-
-        if (!eventType || typeof eventType !== 'string' || !eventType.trim()) {
-            return res.status(400).json({ message: 'Webhook event type is required' });
-        }
-
-        const normalizedEventId = eventId.trim();
-        const normalizedEventType = eventType.trim();
-
-        const claim = await claimWebhookEvent(normalizedEventId, normalizedEventType);
-
-        if (claim.duplicateStatus) {
-            return res.status(200).json({
-                received: true,
-                duplicate: true,
-                status: claim.duplicateStatus,
-                message: 'Webhook event already handled'
-            });
-        }
-
-        if (claim.inProgress) {
-            return res.status(503).json({
-                message: 'Webhook event is currently being processed. Please retry.'
-            });
-        }
-
-        claimedEventId = claim.webhookEvent._id;
-        const paymentEntity = payload?.payload?.payment?.entity;
-
-        let result;
-        if (normalizedEventType === 'payment.captured') {
-            result = await processPaymentCaptured(paymentEntity, claimedEventId);
-        } else if (normalizedEventType === 'payment.failed') {
-            result = await processPaymentFailed(paymentEntity, claimedEventId);
-        } else {
-            await WebhookEvent.findByIdAndUpdate(claimedEventId, { status: 'ignored' });
-            result = { statusCode: 200, body: { received: true, status: 'ignored' } };
-        }
-
-        return res.status(result.statusCode).json(result.body);
-    } catch (err) {
-        if (claimedEventId) {
-            await WebhookEvent.findByIdAndUpdate(claimedEventId, { status: 'failed' }).catch(() => {});
-        }
-        console.error('Webhook handling error:', err);
-        return res.status(500).json({ message: 'Temporary webhook processing error' });
-    }
-};
-
-module.exports = { createOrder, verifyPayment, handleWebhook };
+    module.exports = { createOrder, verifyPayment, handleWebhook };

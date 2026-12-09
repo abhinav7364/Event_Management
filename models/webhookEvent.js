@@ -19,6 +19,10 @@ const webhookEventSchema = new mongoose.Schema({
         type: String,
         enum: ['received', 'processing', 'processed', 'ignored', 'failed'],
         default: 'received'
+    },
+    processingStartedAt: {
+        type: Date,
+        default: null
     }
 }, { timestamps: true });
 
