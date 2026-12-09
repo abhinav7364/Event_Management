@@ -463,11 +463,22 @@ const verifyPayment = async (req, res) => {
             rzpPayment.id !== razorpay_payment_id ||
             rzpPayment.order_id !== payment.gatewayOrderId ||
             Number(rzpPayment.amount) !== payment.amount ||
-            String(rzpPayment.currency).toUpperCase() !== payment.currency ||
-            !['captured', 'authorized'].includes(rzpPayment.status)
+            String(rzpPayment.currency).toUpperCase() !== payment.currency
         ) {
             return res.status(400).json({
                 message: 'Payment details did not match gateway records'
+            });
+        }
+
+        if (rzpPayment.status === 'authorized') {
+            return res.status(409).json({
+                message: 'Payment is authorized but not yet captured. Registration cannot be confirmed until payment is captured.'
+            });
+        }
+
+        if (rzpPayment.status !== 'captured') {
+            return res.status(400).json({
+                message: `Payment is not captured (gateway status: "${rzpPayment.status}")`
             });
         }
 
