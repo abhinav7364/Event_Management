@@ -46,6 +46,14 @@ const paymentSchema = new mongoose.Schema({
         type: String,
         enum: ['created', 'pending', 'successful', 'failed', 'refunded'],
         default: 'created'
+    },
+    needsRefund: {
+        type: Boolean,
+        default: false
+    },
+    reconciliationNote: {
+        type: String,
+        default: null
     }
 }, { timestamps: true });
 

@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Payment = require('../models/payment');
 const Registration = require('../models/registration');
@@ -350,4 +351,239 @@ const createOrder = async (req, res) => {
     }
 };
 
-module.exports = { createOrder };
+/**
+ * Verifies Razorpay HMAC-SHA256 signature and server-side payment details, then atomically
+ * confirms the registration inside a MongoDB transaction (or flags late payments for refund).
+ */
+const verifyPayment = async (req, res) => {
+    try {
+        const {
+            registrationId,
+            razorpay_order_id,
+            razorpay_payment_id,
+            razorpay_signature
+        } = req.body || {};
+
+        if (
+            !registrationId ||
+            !razorpay_order_id ||
+            !razorpay_payment_id ||
+            !razorpay_signature ||
+            typeof razorpay_order_id !== 'string' ||
+            typeof razorpay_payment_id !== 'string' ||
+            typeof razorpay_signature !== 'string'
+        ) {
+            return res.status(400).json({
+                message: 'registrationId, razorpay_order_id, razorpay_payment_id, and razorpay_signature are required'
+            });
+        }
+
+        if (!mongoose.Types.ObjectId.isValid(registrationId)) {
+            return res.status(400).json({ message: 'Invalid registration ID' });
+        }
+
+        const student = await User.findOne({ _id: req.user.id, role: 'student', isActive: true });
+        if (!student) {
+            return res.status(403).json({ message: 'Active student account required' });
+        }
+
+        const registration = await Registration.findById(registrationId);
+        if (!registration) {
+            return res.status(404).json({ message: 'Registration not found' });
+        }
+
+        if (String(registration.registeredBy) !== String(student._id)) {
+            return res.status(403).json({ message: 'Access denied: you do not own this registration' });
+        }
+
+        const payment = await Payment.findOne({
+            registration: registration._id,
+            gatewayOrderId: razorpay_order_id,
+            gateway: 'razorpay'
+        });
+
+        if (!payment) {
+            return res.status(404).json({ message: 'Matching payment order not found for this registration' });
+        }
+
+        // Idempotent handling for already-verified payments
+        if (payment.status === 'successful') {
+            if (payment.gatewayPaymentId === razorpay_payment_id && registration.status === 'confirmed') {
+                return res.status(200).json({
+                    message: 'Payment already verified',
+                    data: { payment, registration }
+                });
+            }
+            return res.status(409).json({
+                message: 'Payment has already been processed for this registration'
+            });
+        }
+
+        if (!['created', 'pending'].includes(payment.status)) {
+            return res.status(409).json({
+                message: `Cannot verify payment with status "${payment.status}"`
+            });
+        }
+
+        // Verify HMAC-SHA256 signature using timingSafeEqual
+        const keySecret = process.env.RAZORPAY_KEY_SECRET;
+        if (!keySecret) {
+            return res.status(500).json({ message: 'Payment gateway secret is not configured' });
+        }
+
+        const expectedSignature = crypto
+            .createHmac('sha256', keySecret)
+            .update(`${razorpay_order_id}|${razorpay_payment_id}`)
+            .digest('hex');
+
+        const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+        const providedBuf = Buffer.from(razorpay_signature, 'utf8');
+        const signatureValid =
+            expectedBuf.length === providedBuf.length &&
+            crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+        if (!signatureValid) {
+            return res.status(400).json({ message: 'Invalid payment signature' });
+        }
+
+        // Server-side verification with Razorpay API
+        let rzpPayment;
+        try {
+            const razorpay = getRazorpayClient();
+            rzpPayment = await razorpay.payments.fetch(razorpay_payment_id);
+        } catch (gatewayErr) {
+            console.error('Razorpay payment fetch failed:', gatewayErr);
+            return res.status(502).json({
+                message: 'Unable to verify payment with gateway. Please retry shortly.'
+            });
+        }
+
+        if (
+            !rzpPayment ||
+            rzpPayment.id !== razorpay_payment_id ||
+            rzpPayment.order_id !== payment.gatewayOrderId ||
+            Number(rzpPayment.amount) !== payment.amount ||
+            String(rzpPayment.currency).toUpperCase() !== payment.currency ||
+            !['captured', 'authorized'].includes(rzpPayment.status)
+        ) {
+            return res.status(400).json({
+                message: 'Payment details did not match gateway records'
+            });
+        }
+
+        // Atomic transaction across Payment, Registration, and (if expired) Event
+        const session = await mongoose.startSession();
+        try {
+            session.startTransaction();
+
+            const lockedReg = await Registration.findById(registration._id).session(session);
+            const lockedPayment = await Payment.findById(payment._id).session(session);
+
+            if (!lockedReg || !lockedPayment) {
+                await session.abortTransaction();
+                return res.status(404).json({ message: 'Registration or payment not found' });
+            }
+
+            if (lockedPayment.status === 'successful') {
+                await session.abortTransaction();
+                if (lockedPayment.gatewayPaymentId === razorpay_payment_id && lockedReg.status === 'confirmed') {
+                    return res.status(200).json({
+                        message: 'Payment already verified',
+                        data: { payment: lockedPayment, registration: lockedReg }
+                    });
+                }
+                return res.status(409).json({
+                    message: 'Payment has already been processed for this registration'
+                });
+            }
+
+            const now = new Date();
+            const isHoldExpired =
+                lockedReg.status !== 'pending' ||
+                (lockedReg.holdExpiresAt && new Date(lockedReg.holdExpiresAt) <= now);
+
+            if (isHoldExpired) {
+                // Expire pending registration and release capacity if not already expired
+                if (lockedReg.status === 'pending') {
+                    const expiredReg = await Registration.findOneAndUpdate(
+                        { _id: lockedReg._id, status: 'pending' },
+                        { status: 'expired', holdExpiresAt: null },
+                        { new: true, session }
+                    );
+                    if (expiredReg) {
+                        const seats = expiredReg.seatCount || (Array.isArray(expiredReg.participants) ? expiredReg.participants.length : 1);
+                        const teams = expiredReg.registrationType === 'team' ? 1 : 0;
+                        await Event.findByIdAndUpdate(
+                            expiredReg.event,
+                            { $inc: { reservedParticipants: -seats, reservedTeams: -teams } },
+                            { session }
+                        );
+                    }
+                }
+
+                // Flag payment for refund/reconciliation instead of confirming an expired registration
+                const flaggedPayment = await Payment.findOneAndUpdate(
+                    { _id: lockedPayment._id, status: { $in: ['created', 'pending'] } },
+                    {
+                        status: 'successful',
+                        gatewayPaymentId: razorpay_payment_id,
+                        needsRefund: true,
+                        reconciliationNote: 'Payment succeeded after registration hold expired'
+                    },
+                    { new: true, session }
+                );
+
+                await session.commitTransaction();
+
+                return res.status(409).json({
+                    message: 'Registration hold has expired. Payment has been recorded and flagged for refund/reconciliation.',
+                    data: { payment: flaggedPayment }
+                });
+            }
+
+            const updatedPayment = await Payment.findOneAndUpdate(
+                { _id: lockedPayment._id, status: { $in: ['created', 'pending'] } },
+                { status: 'successful', gatewayPaymentId: razorpay_payment_id },
+                { new: true, session }
+            );
+
+            if (!updatedPayment) {
+                await session.abortTransaction();
+                return res.status(409).json({ message: 'Payment state changed concurrently' });
+            }
+
+            const updatedRegistration = await Registration.findOneAndUpdate(
+                { _id: lockedReg._id, status: 'pending' },
+                { status: 'confirmed', holdExpiresAt: null },
+                { new: true, session }
+            );
+
+            if (!updatedRegistration) {
+                await session.abortTransaction();
+                return res.status(409).json({ message: 'Registration is no longer pending' });
+            }
+
+            await session.commitTransaction();
+
+            return res.status(200).json({
+                message: 'Payment verified and registration confirmed',
+                data: {
+                    payment: updatedPayment,
+                    registration: updatedRegistration
+                }
+            });
+        } catch (txErr) {
+            if (session.inTransaction()) {
+                await session.abortTransaction();
+            }
+            throw txErr;
+        } finally {
+            await session.endSession();
+        }
+    } catch (err) {
+        console.error(err);
+        return res.status(500).json({ message: 'Something went wrong' });
+    }
+};
+
+module.exports = { createOrder, verifyPayment };
