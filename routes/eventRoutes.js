@@ -19,7 +19,8 @@ const authorizeRoles = require('../middleware/roleMiddleware')
 
 const router = express.Router()
 
-// Public fest events listing
+// Public event discovery
+router.get('/', getPublishedEvents)
 router.get('/fest/:festId', getFestEvents)
 
 // College Admin event supervision

@@ -1,8 +1,14 @@
+const crypto = require('crypto')
+const mongoose = require('mongoose')
 const User = require('../models/user')
 const College = require('../models/college')
 const bcrypt = require('bcrypt')
 const utils = require('../utils/generateToken')
 const jwt = require('jsonwebtoken')
+const sendEmail = require('../utils/sendEmail')
+
+const hashToken = (token) =>
+    crypto.createHash('sha256').update(token).digest('hex')
 
 
 /**
@@ -10,11 +16,11 @@ const jwt = require('jsonwebtoken')
  */
 const refreshAccessToken = (req, res) => {
     try {
-        const refresh = req.body.refreshtoken;
+        const refresh = req.body?.refreshtoken || req.body?.refreshToken || req.cookies?.refreshToken;
 
         if (!refresh) {
-            return res.status(404).json({
-                message: "Token is required",
+            return res.status(401).json({
+                message: "Refresh token is required",
             })
         }
 
@@ -71,6 +77,7 @@ const registerStudent = async (req, res) => {
         }
 
         const hashedPassword = await bcrypt.hash(password, 10);
+        const rawVerifyToken = crypto.randomBytes(32).toString('hex');
 
         const newStudent = await User.create({
             username: username.trim(),
@@ -78,8 +85,22 @@ const registerStudent = async (req, res) => {
             password: hashedPassword,
             role: "student",
             isActive: true,
-            isPasswordSet: true
+            isPasswordSet: true,
+            isEmailVerified: false,
+            emailVerificationToken: hashToken(rawVerifyToken),
+            emailVerificationExpires: new Date(Date.now() + 24 * 60 * 60 * 1000)
         });
+
+        if (process.env.SMTP_HOST) {
+            const baseUrl = (process.env.FRONTEND_URL || process.env.ORIGIN || 'http://localhost:5173').replace(/\/$/, '');
+            const verifyLink = `${baseUrl}/verify-email/${rawVerifyToken}`;
+            await sendEmail({
+                to: newStudent.email,
+                subject: 'Evento - Verify Your Email Address',
+                text: `Welcome to Evento! Verify your email within 24 hours: ${verifyLink}`,
+                html: `<p>Welcome to Evento!</p><p>Click the link below to verify your email address (valid for 24 hours):</p><p><a href="${verifyLink}">${verifyLink}</a></p>`
+            }).catch((mailErr) => console.error('Verification email error:', mailErr));
+        }
 
         return res.status(201).json({
             message: "Student registered successfully",
@@ -87,7 +108,8 @@ const registerStudent = async (req, res) => {
                 id: newStudent._id,
                 username: newStudent.username,
                 email: newStudent.email,
-                role: newStudent.role
+                role: newStudent.role,
+                isEmailVerified: newStudent.isEmailVerified
             }
         });
 
@@ -400,4 +422,288 @@ const getCollegeCoordinators = async (req, res) => {
     }
 };
 
-module.exports = { registerStudent, userLogin, coordinatorLogin, refreshAccessToken, login, createCoordinator, getCollegeCoordinators }
+/**
+ * Updates a coordinator account (name, isActive, or password) within the College Admin's college.
+ */
+const updateCoordinator = async (req, res) => {
+    try {
+        const { id } = req.params;
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({ message: "Invalid coordinator ID" });
+        }
+
+        const collegeAdmin = await User.findOne({
+            _id: req.user.id,
+            role: 'collegeAdmin',
+            isActive: true
+        });
+
+        if (!collegeAdmin || !collegeAdmin.college) {
+            return res.status(403).json({
+                message: "College admin is not linked to a college"
+            });
+        }
+
+        const coordinator = await User.findOne({
+            _id: id,
+            role: 'coordinator',
+            college: collegeAdmin.college
+        });
+
+        if (!coordinator) {
+            return res.status(404).json({
+                message: "Coordinator not found in your college"
+            });
+        }
+
+        const { name, isActive, password } = req.body || {};
+
+        if (name !== undefined) {
+            if (typeof name !== 'string' || !name.trim()) {
+                return res.status(400).json({ message: "Name cannot be empty" });
+            }
+            coordinator.name = name.trim();
+        }
+
+        if (isActive !== undefined) {
+            if (typeof isActive !== 'boolean') {
+                return res.status(400).json({ message: "isActive must be a boolean" });
+            }
+            coordinator.isActive = isActive;
+        }
+
+        if (password !== undefined) {
+            if (typeof password !== 'string' || password.trim().length < 6) {
+                return res.status(400).json({ message: "Password must be at least 6 characters" });
+            }
+            coordinator.password = await bcrypt.hash(password, 10);
+        }
+
+        await coordinator.save();
+
+        return res.status(200).json({
+            message: "Coordinator updated successfully",
+            data: {
+                id: coordinator._id,
+                name: coordinator.name,
+                username: coordinator.username,
+                role: coordinator.role,
+                college: coordinator.college,
+                isActive: coordinator.isActive
+            }
+        });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({ message: "Something went wrong" });
+    }
+};
+
+/**
+ * Returns the authenticated user's profile (excluding sensitive fields).
+ */
+const getMe = async (req, res) => {
+    try {
+        const user = await User.findById(req.user.id)
+            .select('-password -passwordSetupToken -passwordSetupExpires -emailVerificationToken -emailVerificationExpires -resetPasswordToken -resetPasswordExpires')
+            .populate('college', 'name collegeId');
+
+        if (!user) {
+            return res.status(404).json({ message: "User not found" });
+        }
+
+        return res.status(200).json({
+            message: "Profile fetched successfully",
+            data: user
+        });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({ message: "Something went wrong" });
+    }
+};
+
+/**
+ * Updates basic profile fields (name, username) for the authenticated user.
+ */
+const updateMe = async (req, res) => {
+    try {
+        const user = await User.findById(req.user.id);
+        if (!user) {
+            return res.status(404).json({ message: "User not found" });
+        }
+
+        const { name, username } = req.body || {};
+
+        if (name !== undefined) {
+            if (typeof name !== 'string' || !name.trim()) {
+                return res.status(400).json({ message: "Name cannot be empty" });
+            }
+            user.name = name.trim();
+        }
+
+        if (username !== undefined) {
+            if (user.role === 'coordinator') {
+                return res.status(403).json({ message: "Coordinator usernames are system-generated and cannot be changed" });
+            }
+            if (typeof username !== 'string' || !username.trim()) {
+                return res.status(400).json({ message: "Username cannot be empty" });
+            }
+            user.username = username.trim();
+        }
+
+        await user.save();
+
+        return res.status(200).json({
+            message: "Profile updated successfully",
+            data: {
+                id: user._id,
+                name: user.name,
+                username: user.username,
+                email: user.email,
+                role: user.role
+            }
+        });
+    } catch (error) {
+        if (error && error.code === 11000) {
+            return res.status(409).json({ message: "Username is already taken" });
+        }
+        console.error(error);
+        return res.status(500).json({ message: "Something went wrong" });
+    }
+};
+
+/**
+ * Clears any refreshToken cookie and confirms logout.
+ */
+const logout = (req, res) => {
+    res.clearCookie('refreshToken', {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === 'production',
+        sameSite: 'lax'
+    });
+    return res.status(200).json({ message: "Logged out successfully" });
+};
+
+/**
+ * Verifies a student's email using the single-use verification token.
+ */
+const verifyEmail = async (req, res) => {
+    try {
+        const { token } = req.params;
+        if (!token) {
+            return res.status(400).json({ message: "Verification token is required" });
+        }
+
+        const user = await User.findOne({
+            emailVerificationToken: hashToken(token),
+            emailVerificationExpires: { $gt: Date.now() },
+            isEmailVerified: false
+        });
+
+        if (!user) {
+            return res.status(400).json({ message: "Invalid or expired verification token" });
+        }
+
+        user.isEmailVerified = true;
+        user.emailVerificationToken = undefined;
+        user.emailVerificationExpires = undefined;
+        await user.save();
+
+        return res.status(200).json({ message: "Email verified successfully" });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({ message: "Something went wrong" });
+    }
+};
+
+/**
+ * Issues a password reset link (15-minute expiry) to a user's email without leaking account existence.
+ */
+const forgotPassword = async (req, res) => {
+    try {
+        const { email } = req.body || {};
+        if (!email || typeof email !== 'string' || !email.trim()) {
+            return res.status(400).json({ message: "Email is required" });
+        }
+
+        const user = await User.findOne({ email: email.trim().toLowerCase() });
+
+        if (user && user.isActive) {
+            const rawToken = crypto.randomBytes(32).toString('hex');
+            user.resetPasswordToken = hashToken(rawToken);
+            user.resetPasswordExpires = new Date(Date.now() + 15 * 60 * 1000);
+            await user.save();
+
+            const baseUrl = (process.env.FRONTEND_URL || process.env.ORIGIN || 'http://localhost:5173').replace(/\/$/, '');
+            const resetLink = `${baseUrl}/reset-password/${rawToken}`;
+
+            await sendEmail({
+                to: user.email,
+                subject: 'Evento - Password Reset Request',
+                text: `Reset your Evento password within 15 minutes: ${resetLink}`,
+                html: `<p>You requested a password reset on Evento.</p><p>Click the link below to reset your password (valid for 15 minutes):</p><p><a href="${resetLink}">${resetLink}</a></p>`
+            });
+        }
+
+        return res.status(200).json({
+            message: "If an account with that email exists, a password reset link has been sent"
+        });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({ message: "Something went wrong" });
+    }
+};
+
+/**
+ * Resets a user's password using a valid single-use reset token.
+ */
+const resetPassword = async (req, res) => {
+    try {
+        const token = req.params.token || req.body?.token;
+        const { password } = req.body || {};
+
+        if (!token) {
+            return res.status(400).json({ message: "Reset token is required" });
+        }
+
+        if (!password || typeof password !== 'string' || password.trim().length < 6) {
+            return res.status(400).json({ message: "Password must be at least 6 characters" });
+        }
+
+        const user = await User.findOne({
+            resetPasswordToken: hashToken(token),
+            resetPasswordExpires: { $gt: Date.now() }
+        });
+
+        if (!user) {
+            return res.status(400).json({ message: "Invalid or expired reset token" });
+        }
+
+        user.password = await bcrypt.hash(password, 10);
+        user.isPasswordSet = true;
+        user.resetPasswordToken = undefined;
+        user.resetPasswordExpires = undefined;
+        await user.save();
+
+        return res.status(200).json({ message: "Password reset successfully" });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({ message: "Something went wrong" });
+    }
+};
+
+module.exports = {
+    registerStudent,
+    userLogin,
+    coordinatorLogin,
+    refreshAccessToken,
+    login,
+    createCoordinator,
+    getCollegeCoordinators,
+    updateCoordinator,
+    getMe,
+    updateMe,
+    logout,
+    verifyEmail,
+    forgotPassword,
+    resetPassword
+}
