@@ -6,7 +6,8 @@ const cors = require('cors')
 const app = express()
 
 // Parse incoming JSON payloads
-app.use(express.json())
+0 + -
+    app.use(express.json())
 
 // Restrict browser requests to the configured frontend origin
 app.use(cors({
@@ -22,6 +23,7 @@ const collegeRouter = require('./routes/collegeRoutes.js')
 const teamRouter = require('./routes/teamRoutes.js')
 const registrationRouter = require('./routes/registrationRoutes.js')
 const invitationRouter = require('./routes/invitationRoutes.js')
+const paymentRouter = require('./routes/paymentRoutes.js')
 
 const db = require('./database/database.js')
 
@@ -38,6 +40,7 @@ app.use('/api/colleges', collegeRouter)
 app.use('/api/teams', teamRouter)
 app.use('/api/registrations', registrationRouter)
 app.use('/api/invitations', invitationRouter)
+app.use('/api/payments', paymentRouter)
 app.use('/api', collegeApplicationRouter)
 // app.use('/home/api/users',userRouter)
 
