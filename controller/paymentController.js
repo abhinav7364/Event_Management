@@ -68,6 +68,14 @@ const expireRegistrationHold = async (registrationId, now) => {
     }
 };
 
+const isDefiniteNoOrderCreated = (err) => {
+    const status = err && (err.statusCode || err.status);
+    if (typeof status === 'number' && status >= 400 && status < 500) {
+        return true;
+    }
+    return Boolean(err && err.code === 'RAZORPAY_CONFIG_MISSING');
+};
+
 /**
  * Attempts to reconcile a Payment record that has gatewayOrderId: null by checking Razorpay
  * for an existing order whose notes.paymentId exactly matches existingPayment._id.
@@ -255,11 +263,23 @@ const createOrder = async (req, res) => {
                 }
             });
         } catch (gatewayErr) {
-            // Gateway call failed before any Razorpay order was created; release the placeholder slot
-            await Payment.findByIdAndDelete(payment._id).catch(() => {});
-            console.error('Razorpay order creation failed:', gatewayErr);
+            if (isDefiniteNoOrderCreated(gatewayErr)) {
+                // Definite 4xx/config rejection: Razorpay did not create an order, so release the slot
+                await Payment.findByIdAndDelete(payment._id).catch(() => {});
+                console.error('Razorpay rejected order creation:', gatewayErr);
+                return res.status(502).json({
+                    message: 'Payment gateway rejected order creation. Please try again.'
+                });
+            }
+
+            // Network timeout / 5xx / unknown error: preserve placeholder so retry can reconcile
+            console.error('Uncertain Razorpay order creation outcome; preserving placeholder:', {
+                paymentId: payment._id,
+                registrationId: registration._id,
+                error: gatewayErr?.message || gatewayErr
+            });
             return res.status(502).json({
-                message: 'Payment gateway error. Please try again.'
+                message: 'Payment gateway response was uncertain. Please retry shortly.'
             });
         }
 

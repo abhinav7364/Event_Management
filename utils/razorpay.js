@@ -8,7 +8,9 @@ const getRazorpayClient = () => {
     const keySecret = process.env.RAZORPAY_KEY_SECRET;
 
     if (!keyId || !keySecret) {
-        throw new Error('RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be configured');
+        const err = new Error('RAZORPAY_KEY_ID and RAZORPAY_KEY_SECRET must be configured');
+        err.code = 'RAZORPAY_CONFIG_MISSING';
+        throw err;
     }
 
     return new Razorpay({
