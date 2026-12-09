@@ -8,26 +8,34 @@ const getActiveCollegeAdmin = (userId) =>
     User.findOne({ _id: userId, role: 'collegeAdmin', isActive: true });
 
 /**
- * Checks if an active coordinator can manage a given event via an active event-level or fest-level assignment.
+ * Checks if an active coordinator can manage a given event via a consistent, active event-level or fest-level assignment.
  */
 const canManageEvent = async (coordinatorId, targetEvent) => {
-    const isActiveCoordinator = await User.exists({
+    const coordinator = await User.findOne({
         _id: coordinatorId,
         role: 'coordinator',
         isActive: true
     });
-    if (!isActiveCoordinator) return false;
+    if (!coordinator || !coordinator.college || !targetEvent.college) return false;
+    if (coordinator.college.toString() !== targetEvent.college.toString()) return false;
 
     const assignmentConditions = [
-        { event: targetEvent._id, assignmentType: 'event' }
+        { event: targetEvent._id, fest: null, assignmentType: 'event' }
     ];
 
     if (targetEvent.fest) {
-        assignmentConditions.push({ fest: targetEvent.fest, assignmentType: 'fest' });
+        const festMatchesCollege = await Fest.exists({
+            _id: targetEvent.fest,
+            college: coordinator.college
+        });
+        if (festMatchesCollege) {
+            assignmentConditions.push({ fest: targetEvent.fest, event: null, assignmentType: 'fest' });
+        }
     }
 
     const assigned = await CoordinatorAssignment.exists({
-        coordinator: coordinatorId,
+        coordinator: coordinator._id,
+        college: coordinator.college,
         isActive: true,
         $or: assignmentConditions
     });
@@ -155,29 +163,44 @@ const getCoordinatorEvents = async (req, res) => {
     try {
         const coordinatorId = req.user.id;
 
-        const isActiveCoordinator = await User.exists({
+        const coordinator = await User.findOne({
             _id: coordinatorId,
             role: 'coordinator',
             isActive: true
         });
-        if (!isActiveCoordinator) {
+        if (!coordinator || !coordinator.college) {
             return res.status(403).json({
-                message: "Coordinator account is inactive or not found"
+                message: "Coordinator account is inactive or not linked to a college"
             });
         }
 
         const assignments = await CoordinatorAssignment.find({
-            coordinator: coordinatorId,
+            coordinator: coordinator._id,
+            college: coordinator.college,
             isActive: true
-        }).select('assignmentType fest event');
+        })
+            .populate('fest', '_id college')
+            .populate('event', '_id college');
 
         const assignedFestIds = assignments
-            .filter((a) => a.assignmentType === 'fest' && a.fest)
-            .map((a) => a.fest);
+            .filter((a) =>
+                a.assignmentType === 'fest' &&
+                a.fest &&
+                !a.event &&
+                a.fest.college &&
+                a.fest.college.toString() === coordinator.college.toString()
+            )
+            .map((a) => a.fest._id);
 
         const assignedEventIds = assignments
-            .filter((a) => a.assignmentType === 'event' && a.event)
-            .map((a) => a.event);
+            .filter((a) =>
+                a.assignmentType === 'event' &&
+                a.event &&
+                !a.fest &&
+                a.event.college &&
+                a.event.college.toString() === coordinator.college.toString()
+            )
+            .map((a) => a.event._id);
 
         if (assignedFestIds.length === 0 && assignedEventIds.length === 0) {
             return res.status(200).json({
@@ -194,7 +217,10 @@ const getCoordinatorEvents = async (req, res) => {
             orConditions.push({ fest: { $in: assignedFestIds } });
         }
 
-        const events = await event.find({ $or: orConditions }).populate('fest', 'title status');
+        const events = await event.find({
+            college: coordinator.college,
+            $or: orConditions
+        }).populate('fest', 'title status');
 
         return res.status(200).json({
             message: "Events fetched successfully",
@@ -494,9 +520,13 @@ const assignCoordinatorsToEvent = async (req, res) => {
                 isActive: true
             }));
 
-        const createdAssignments = toCreate.length > 0
-            ? await CoordinatorAssignment.insertMany(toCreate)
-            : [];
+        if (toCreate.length === 0) {
+            return res.status(409).json({
+                message: "Coordinator is already actively assigned to this event"
+            });
+        }
+
+        const createdAssignments = await CoordinatorAssignment.insertMany(toCreate);
 
         return res.status(200).json({
             message: "Coordinators assigned to event successfully",
@@ -506,6 +536,11 @@ const assignCoordinatorsToEvent = async (req, res) => {
             }
         });
     } catch (error) {
+        if (error && (error.code === 11000 || (Array.isArray(error.writeErrors) && error.writeErrors.some((e) => e.code === 11000)))) {
+            return res.status(409).json({
+                message: "Coordinator is already actively assigned to this event"
+            });
+        }
         console.error(error);
         return res.status(500).json({
             message: "Something went wrong"

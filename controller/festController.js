@@ -17,12 +17,15 @@ const canManageFest = async (userId, userRole, fest) => {
     }
 
     if (userRole === 'coordinator') {
-        const isActiveCoordinator = await User.exists({ _id: userId, role: 'coordinator', isActive: true });
-        if (!isActiveCoordinator) return false;
+        const coordinator = await User.findOne({ _id: userId, role: 'coordinator', isActive: true });
+        if (!coordinator || !coordinator.college || !fest.college) return false;
+        if (coordinator.college.toString() !== fest.college.toString()) return false;
 
         const assigned = await CoordinatorAssignment.exists({
-            coordinator: userId,
+            coordinator: coordinator._id,
+            college: coordinator.college,
             fest: fest._id,
+            event: null,
             assignmentType: 'fest',
             isActive: true
         });
@@ -143,13 +146,29 @@ const getManageableFests = async (req, res) => {
             });
         }
 
+        const coordinator = await User.findOne({
+            _id: req.user.id,
+            role: 'coordinator',
+            isActive: true
+        });
+
+        if (!coordinator || !coordinator.college) {
+            return res.status(403).json({
+                message: 'Coordinator account is inactive or not linked to a college'
+            });
+        }
+
         const assignments = await CoordinatorAssignment.find({
-            coordinator: req.user.id,
+            coordinator: coordinator._id,
+            college: coordinator.college,
             assignmentType: 'fest',
+            event: null,
             isActive: true
         }).populate('fest');
 
-        const fests = assignments.map((a) => a.fest).filter(Boolean);
+        const fests = assignments
+            .map((a) => a.fest)
+            .filter((fest) => fest && fest.college && fest.college.toString() === coordinator.college.toString());
 
         return res.status(200).json({
             message: 'Assigned fests fetched successfully',
@@ -449,9 +468,13 @@ const assignCoordinatorsToFest = async (req, res) => {
                 isActive: true
             }));
 
-        const createdAssignments = toCreate.length > 0
-            ? await CoordinatorAssignment.insertMany(toCreate)
-            : [];
+        if (toCreate.length === 0) {
+            return res.status(409).json({
+                message: 'Coordinator is already actively assigned to this fest'
+            });
+        }
+
+        const createdAssignments = await CoordinatorAssignment.insertMany(toCreate);
 
         return res.status(200).json({
             message: 'Coordinators assigned to fest successfully',
@@ -461,6 +484,11 @@ const assignCoordinatorsToFest = async (req, res) => {
             }
         });
     } catch (err) {
+        if (err && (err.code === 11000 || (Array.isArray(err.writeErrors) && err.writeErrors.some((e) => e.code === 11000)))) {
+            return res.status(409).json({
+                message: 'Coordinator is already actively assigned to this fest'
+            });
+        }
         console.error(err);
         return res.status(500).json({
             message: 'Something went wrong'
