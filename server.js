@@ -18,6 +18,9 @@ const eventRouter = require('./routes/eventRoutes.js')
 const userRouter = require('./routes/usersRoutes.js')
 const collegeApplicationRouter = require('./routes/collegeApplicationRoutes.js')
 const festRouter = require('./routes/festRoutes.js')
+const collegeRouter = require('./routes/collegeRoutes.js')
+const teamRouter = require('./routes/teamRoutes.js')
+const registrationRouter = require('./routes/registrationRoutes.js')
 
 const db = require('./database/database.js')
 
@@ -30,6 +33,9 @@ app.get("/", (req, res,) => {
 app.use('/api/auth', authRouter)
 app.use('/api/events', eventRouter)
 app.use('/api/fests', festRouter)
+app.use('/api/colleges', collegeRouter)
+app.use('/api/teams', teamRouter)
+app.use('/api/registrations', registrationRouter)
 app.use('/api', collegeApplicationRouter)
 // app.use('/home/api/users',userRouter)
 

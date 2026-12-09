@@ -25,6 +25,48 @@ const eventSchema = new mongoose.Schema({
         type:String,
         trim:true
     },
+    banner:{
+        type:String,
+        trim:true,
+        default:''
+    },
+    category:{
+        type:String,
+        trim:true,
+        default:'General'
+    },
+    registrationOpenDate:{
+        type:Date,
+        default:null
+    },
+    registrationCloseDate:{
+        type:Date,
+        default:null
+    },
+    participationType:{
+        type:String,
+        enum:['individual', 'team', 'both'],
+        default:'individual'
+    },
+    minTeamSize:{
+        type:Number,
+        min:1,
+        default:1
+    },
+    maxTeamSize:{
+        type:Number,
+        min:1,
+        default:1
+    },
+    isPaid:{
+        type:Boolean,
+        default:false
+    },
+    fee:{
+        type:Number,
+        min:0,
+        default:0
+    },
     fest:{
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Fest',

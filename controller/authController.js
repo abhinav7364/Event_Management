@@ -1,6 +1,5 @@
 const User = require('../models/user')
 const College = require('../models/college')
-const Coordinator = require('../models/coordinator')
 const bcrypt = require('bcrypt')
 const utils = require('../utils/generateToken')
 const jwt = require('jsonwebtoken')
@@ -139,9 +138,19 @@ const userLogin = async (req, res) => {
 }
 
 const coordinatorLogin = async (req, res) => {
-    const { email, password } = req.body
+    const { email, username, password } = req.body || {}
+    const loginInput = (username || email || '').trim()
 
-    const coordinatorExist = await Coordinator.findOne({ email })
+    if (!loginInput || !password) {
+        return res.status(400).json({
+            message: "Username and password are required"
+        })
+    }
+
+    const coordinatorExist = await User.findOne({
+        role: 'coordinator',
+        $or: [{ username: loginInput }, { email: loginInput.toLowerCase() }]
+    })
 
     if (!coordinatorExist) {
         return res.status(400).json({
@@ -354,4 +363,41 @@ const createCoordinator = async (req, res) => {
     }
 };
 
-module.exports = { registerStudent, userLogin, coordinatorLogin, refreshAccessToken, login, createCoordinator }
+/**
+ * Lists all coordinator accounts belonging to the authenticated College Admin's college.
+ */
+const getCollegeCoordinators = async (req, res) => {
+    try {
+        const collegeAdmin = await User.findOne({
+            _id: req.user.id,
+            role: 'collegeAdmin',
+            isActive: true
+        });
+
+        if (!collegeAdmin || !collegeAdmin.college) {
+            return res.status(403).json({
+                message: "College admin is not linked to a college"
+            });
+        }
+
+        const coordinators = await User.find({
+            role: "coordinator",
+            college: collegeAdmin.college
+        })
+            .select("name username role isActive createdAt")
+            .sort({ createdAt: -1 });
+
+        return res.status(200).json({
+            message: "Coordinators fetched successfully",
+            data: coordinators
+        });
+    } catch (error) {
+        console.error(error);
+
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
+    }
+};
+
+module.exports = { registerStudent, userLogin, coordinatorLogin, refreshAccessToken, login, createCoordinator, getCollegeCoordinators }

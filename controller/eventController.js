@@ -3,9 +3,69 @@ const event = require('../models/event');
 const User = require('../models/user');
 const Fest = require('../models/fest');
 const CoordinatorAssignment = require('../models/coordinatorAssignment');
+const Registration = require('../models/registration');
 
 const getActiveCollegeAdmin = (userId) =>
     User.findOne({ _id: userId, role: 'collegeAdmin', isActive: true });
+
+const escapeRegex = (value) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Validates optional event discovery/registration fields shared by createEvent and updateEvent.
+ */
+const parseOptionalEventFields = (body, current = {}) => {
+    const updates = {};
+
+    if (body.banner !== undefined) updates.banner = typeof body.banner === 'string' ? body.banner.trim() : '';
+    if (body.category !== undefined) updates.category = typeof body.category === 'string' && body.category.trim() ? body.category.trim() : 'General';
+
+    if (body.participationType !== undefined) {
+        if (!['individual', 'team', 'both'].includes(body.participationType)) {
+            return { error: 'participationType must be "individual", "team", or "both"' };
+        }
+        updates.participationType = body.participationType;
+    }
+
+    const openDate = body.registrationOpenDate !== undefined
+        ? (body.registrationOpenDate ? new Date(body.registrationOpenDate) : null)
+        : current.registrationOpenDate || null;
+    if (openDate && Number.isNaN(openDate.getTime())) {
+        return { error: 'Invalid registrationOpenDate' };
+    }
+
+    const closeDate = body.registrationCloseDate !== undefined
+        ? (body.registrationCloseDate ? new Date(body.registrationCloseDate) : null)
+        : current.registrationCloseDate || null;
+    if (closeDate && Number.isNaN(closeDate.getTime())) {
+        return { error: 'Invalid registrationCloseDate' };
+    }
+
+    if (openDate && closeDate && closeDate < openDate) {
+        return { error: 'registrationCloseDate must be on or after registrationOpenDate' };
+    }
+
+    if (body.registrationOpenDate !== undefined) updates.registrationOpenDate = openDate;
+    if (body.registrationCloseDate !== undefined) updates.registrationCloseDate = closeDate;
+
+    const minSize = body.minTeamSize !== undefined ? Number(body.minTeamSize) : (current.minTeamSize ?? 1);
+    const maxSize = body.maxTeamSize !== undefined ? Number(body.maxTeamSize) : (current.maxTeamSize ?? 1);
+    if (!Number.isInteger(minSize) || minSize < 1 || !Number.isInteger(maxSize) || maxSize < minSize) {
+        return { error: 'Invalid minTeamSize or maxTeamSize' };
+    }
+    if (body.minTeamSize !== undefined) updates.minTeamSize = minSize;
+    if (body.maxTeamSize !== undefined) updates.maxTeamSize = maxSize;
+
+    if (body.isPaid !== undefined) updates.isPaid = Boolean(body.isPaid);
+    if (body.fee !== undefined) {
+        const feeNum = Number(body.fee);
+        if (Number.isNaN(feeNum) || feeNum < 0) {
+            return { error: 'fee must be a non-negative number' };
+        }
+        updates.fee = feeNum;
+    }
+
+    return { updates };
+};
 
 /**
  * Checks if an active coordinator can manage a given event via a consistent, active event-level or fest-level assignment.
@@ -67,6 +127,13 @@ const createEvent = async (req, res) => {
             });
         }
 
+        const { updates: optionalFields, error: optionalError } = parseOptionalEventFields(req.body || {});
+        if (optionalError) {
+            return res.status(400).json({
+                message: optionalError
+            });
+        }
+
         const coordinatorId = req.user.id;
         const coordinator = await User.findOne({ _id: coordinatorId, role: 'coordinator', isActive: true });
 
@@ -122,6 +189,7 @@ const createEvent = async (req, res) => {
             date: parsedDate,
             time,
             description,
+            ...optionalFields,
             fest: targetFestId,
             college: coordinator.college,
             coordinator: coordinatorId
@@ -327,8 +395,14 @@ const updateEvent = async (req, res) => {
             }
             targetEvent.date = parsedDate;
         }
+        const { updates: optionalFields, error: optionalError } = parseOptionalEventFields(req.body || {}, targetEvent);
+        if (optionalError) {
+            return res.status(400).json({ message: optionalError });
+        }
+
         if (time !== undefined) targetEvent.time = time;
         if (description !== undefined) targetEvent.description = description;
+        Object.assign(targetEvent, optionalFields);
 
         await targetEvent.save();
 
@@ -346,7 +420,7 @@ const updateEvent = async (req, res) => {
 };
 
 /**
- * Publishes or unpublishes an event managed by a coordinator with an active assignment.
+ * Publishes or unpublishes an event (assigned coordinator), or unpublishes an event (College Admin of that college).
  */
 const updateEventStatus = async (req, res) => {
     try {
@@ -372,7 +446,19 @@ const updateEventStatus = async (req, res) => {
             });
         }
 
-        const allowed = await canManageEvent(req.user.id, targetEvent);
+        let allowed = false;
+        if (req.user.role === 'collegeAdmin') {
+            if (status !== 'draft') {
+                return res.status(403).json({
+                    message: "College Admins can only unpublish events"
+                });
+            }
+            const admin = await getActiveCollegeAdmin(req.user.id);
+            allowed = Boolean(admin && admin.college && targetEvent.college && admin.college.toString() === targetEvent.college.toString());
+        } else if (req.user.role === 'coordinator') {
+            allowed = await canManageEvent(req.user.id, targetEvent);
+        }
+
         if (!allowed) {
             return res.status(403).json({
                 message: "Access denied"
@@ -388,6 +474,154 @@ const updateEventStatus = async (req, res) => {
         });
     } catch (error) {
         console.log("Error updating event status:", error);
+
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
+    }
+};
+
+/**
+ * Lists all published events for public discovery with search and filter support.
+ */
+const getPublishedEvents = async (req, res) => {
+    try {
+        const { search, college, category, location, venue, date, participationType, isPaid } = req.query || {};
+
+        const publishedFests = await Fest.find({ status: 'published' }).select('_id');
+        const publishedFestIds = publishedFests.map((f) => f._id);
+
+        const filter = {
+            status: 'published',
+            $or: [
+                { fest: null },
+                { fest: { $in: publishedFestIds } }
+            ]
+        };
+
+        if (search && typeof search === 'string' && search.trim()) {
+            filter.title = { $regex: escapeRegex(search.trim()), $options: 'i' };
+        }
+
+        if (college) {
+            if (!mongoose.Types.ObjectId.isValid(college)) {
+                return res.status(400).json({ message: "Invalid college ID" });
+            }
+            filter.college = college;
+        }
+
+        if (category && typeof category === 'string' && category.trim()) {
+            filter.category = { $regex: `^${escapeRegex(category.trim())}$`, $options: 'i' };
+        }
+
+        const locationQuery = location || venue;
+        if (locationQuery && typeof locationQuery === 'string' && locationQuery.trim()) {
+            filter.venue = { $regex: escapeRegex(locationQuery.trim()), $options: 'i' };
+        }
+
+        if (date) {
+            const parsedDate = new Date(date);
+            if (Number.isNaN(parsedDate.getTime())) {
+                return res.status(400).json({ message: "Invalid date filter" });
+            }
+            const startOfDay = new Date(parsedDate);
+            startOfDay.setUTCHours(0, 0, 0, 0);
+            const endOfDay = new Date(parsedDate);
+            endOfDay.setUTCHours(23, 59, 59, 999);
+            filter.date = { $gte: startOfDay, $lte: endOfDay };
+        }
+
+        if (participationType) {
+            if (!['individual', 'team', 'both'].includes(participationType)) {
+                return res.status(400).json({ message: "Invalid participationType filter" });
+            }
+            filter.participationType = participationType;
+        }
+
+        if (isPaid !== undefined) {
+            if (!['true', 'false'].includes(String(isPaid))) {
+                return res.status(400).json({ message: "Invalid isPaid filter" });
+            }
+            filter.isPaid = String(isPaid) === 'true';
+        }
+
+        const events = await event.find(filter)
+            .populate('college', 'name collegeId')
+            .populate('fest', 'title status')
+            .sort({ date: 1 });
+
+        return res.status(200).json({
+            message: "Published events fetched successfully",
+            events
+        });
+    } catch (error) {
+        console.error("Error fetching published events:", error);
+
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
+    }
+};
+
+/**
+ * Fetches a single published event by ID for public discovery.
+ */
+const getPublishedEventById = async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: "Invalid event ID"
+            });
+        }
+
+        const targetEvent = await event.findOne({ _id: id, status: 'published' })
+            .populate('college', 'name collegeId')
+            .populate('fest', 'title status');
+
+        if (!targetEvent || (targetEvent.fest && targetEvent.fest.status !== 'published')) {
+            return res.status(404).json({
+                message: "Event not found"
+            });
+        }
+
+        return res.status(200).json({
+            message: "Event fetched successfully",
+            event: targetEvent
+        });
+    } catch (error) {
+        console.error("Error fetching published event:", error);
+
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
+    }
+};
+
+/**
+ * Lists all events (draft and published) belonging to the authenticated College Admin's college.
+ */
+const getCollegeEvents = async (req, res) => {
+    try {
+        const collegeAdmin = await getActiveCollegeAdmin(req.user.id);
+        if (!collegeAdmin || !collegeAdmin.college) {
+            return res.status(403).json({
+                message: "College admin is not linked to a college"
+            });
+        }
+
+        const events = await event.find({ college: collegeAdmin.college })
+            .populate('fest', 'title status')
+            .populate('coordinator', 'name username')
+            .sort({ createdAt: -1 });
+
+        return res.status(200).json({
+            message: "College events fetched successfully",
+            events
+        });
+    } catch (error) {
+        console.error("Error fetching college events:", error);
 
         return res.status(500).json({
             message: "Something went wrong"
@@ -666,6 +900,61 @@ const unassignCoordinatorFromEvent = async (req, res) => {
     }
 };
 
+/**
+ * Lists confirmed individual and team registrations for an event (assigned coordinator or College Admin).
+ */
+const getEventRegistrations = async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: "Invalid event ID"
+            });
+        }
+
+        const targetEvent = await event.findById(id);
+        if (!targetEvent) {
+            return res.status(404).json({
+                message: "Event not found"
+            });
+        }
+
+        let allowed = false;
+        if (req.user.role === 'collegeAdmin') {
+            const admin = await getActiveCollegeAdmin(req.user.id);
+            allowed = Boolean(admin && admin.college && targetEvent.college && admin.college.toString() === targetEvent.college.toString());
+        } else if (req.user.role === 'coordinator') {
+            allowed = await canManageEvent(req.user.id, targetEvent);
+        }
+
+        if (!allowed) {
+            return res.status(403).json({
+                message: "Access denied"
+            });
+        }
+
+        const registrations = await Registration.find({
+            event: targetEvent._id,
+            status: 'confirmed'
+        })
+            .populate('registeredBy', 'username email')
+            .populate('participants', 'username email')
+            .populate('team', 'name intendedSize members')
+            .sort({ createdAt: -1 });
+
+        return res.status(200).json({
+            message: "Event registrations fetched successfully",
+            data: registrations
+        });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
+    }
+};
+
 module.exports = {
     createEvent,
     getCoordinatorEvents,
@@ -673,7 +962,11 @@ module.exports = {
     updateEvent,
     updateEventStatus,
     getFestEvents,
+    getPublishedEvents,
+    getPublishedEventById,
+    getCollegeEvents,
     assignCoordinatorsToEvent,
     getEventCoordinators,
-    unassignCoordinatorFromEvent
+    unassignCoordinatorFromEvent,
+    getEventRegistrations
 };
