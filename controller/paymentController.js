@@ -6,10 +6,51 @@ const User = require('../models/user');
 const { getRazorpayClient } = require('../utils/razorpay');
 
 /**
+ * Validates that a paid event fee is finite, > 0, and has at most 2 decimal places,
+ * returning the exact integer amount in paise without floating-point rounding.
+ */
+const parseFeeToPaise = (rawFee) => {
+    const feeNumber = Number(rawFee);
+    if (!Number.isFinite(feeNumber) || feeNumber <= 0) {
+        return { error: 'Event fee must be a finite number greater than zero' };
+    }
+
+    const feeStr = feeNumber.toString();
+    if (!/^\d+(\.\d{1,2})?$/.test(feeStr)) {
+        return { error: 'Event fee must have at most two decimal places' };
+    }
+
+    const [rupees, paise = ''] = feeStr.split('.');
+    const amountInPaise = Number(rupees) * 100 + Number(paise.padEnd(2, '0'));
+    return { amountInPaise };
+};
+
+/**
+ * Atomically expires a pending registration whose hold has elapsed and releases its reserved capacity once.
+ */
+const expireRegistrationHold = async (registration) => {
+    const expired = await Registration.findOneAndUpdate(
+        { _id: registration._id, status: 'pending' },
+        { status: 'expired', holdExpiresAt: null },
+        { new: true }
+    );
+
+    if (expired) {
+        const seats = expired.seatCount || (Array.isArray(expired.participants) ? expired.participants.length : 1);
+        const teams = expired.registrationType === 'team' ? 1 : 0;
+        await Event.findByIdAndUpdate(expired.event, {
+            $inc: { reservedParticipants: -seats, reservedTeams: -teams }
+        });
+    }
+};
+
+/**
  * Creates (or reuses) a Razorpay order for an unexpired pending paid registration
  * owned by the authenticated student, computing the INR amount in paise from the Event.
  */
 const createOrder = async (req, res) => {
+    let reservedPaymentId = null;
+
     try {
         const { registrationId } = req.body || {};
 
@@ -43,6 +84,7 @@ const createOrder = async (req, res) => {
 
         const now = new Date();
         if (registration.holdExpiresAt && new Date(registration.holdExpiresAt) <= now) {
+            await expireRegistrationHold(registration);
             return res.status(410).json({ message: 'Seat hold has expired' });
         }
 
@@ -51,34 +93,62 @@ const createOrder = async (req, res) => {
             return res.status(404).json({ message: 'Event not found' });
         }
 
-        if (!targetEvent.isPaid || !targetEvent.fee || Number(targetEvent.fee) <= 0) {
+        if (!targetEvent.isPaid) {
             return res.status(400).json({ message: 'Payment is not required for this event' });
         }
 
-        const amountInPaise = Math.round(Number(targetEvent.fee) * 100);
-        if (!Number.isInteger(amountInPaise) || amountInPaise <= 0) {
-            return res.status(400).json({ message: 'Invalid event fee configuration' });
+        const { amountInPaise, error: feeError } = parseFeeToPaise(targetEvent.fee);
+        if (feeError) {
+            return res.status(400).json({ message: feeError });
         }
 
-        // Reuse an existing valid active order for this registration to prevent duplicates
         const existingPayment = await Payment.findOne({
             registration: registration._id,
-            gateway: 'razorpay',
             status: { $in: ['created', 'pending'] }
         });
 
-        if (existingPayment && existingPayment.gatewayOrderId && existingPayment.amount === amountInPaise) {
-            return res.status(200).json({
-                message: 'Existing payment order retrieved',
-                data: {
-                    orderId: existingPayment.gatewayOrderId,
-                    amount: existingPayment.amount,
-                    currency: existingPayment.currency,
-                    keyId: process.env.RAZORPAY_KEY_ID,
-                    payment: existingPayment
+        if (existingPayment) {
+            if (existingPayment.amount !== amountInPaise) {
+                if (existingPayment.status === 'pending') {
+                    return res.status(409).json({
+                        message: 'An active payment with a different amount already exists for this registration'
+                    });
                 }
-            });
+
+                // Invalidate stale unsubmitted 'created' payment before issuing a replacement order
+                await Payment.findOneAndUpdate(
+                    { _id: existingPayment._id, status: 'created' },
+                    { status: 'failed' }
+                );
+            } else if (existingPayment.gatewayOrderId) {
+                return res.status(200).json({
+                    message: 'Existing payment order retrieved',
+                    data: {
+                        orderId: existingPayment.gatewayOrderId,
+                        amount: existingPayment.amount,
+                        currency: existingPayment.currency,
+                        keyId: process.env.RAZORPAY_KEY_ID,
+                        payment: existingPayment
+                    }
+                });
+            } else {
+                return res.status(409).json({
+                    message: 'A payment order is already being created for this registration. Please retry.'
+                });
+            }
         }
+
+        // Claim the single active payment slot via the partial unique index before calling Razorpay
+        const payment = await Payment.create({
+            registration: registration._id,
+            student: student._id,
+            amount: amountInPaise,
+            currency: 'INR',
+            gateway: 'razorpay',
+            gatewayOrderId: null,
+            status: 'created'
+        });
+        reservedPaymentId = payment._id;
 
         const razorpay = getRazorpayClient();
         const order = await razorpay.orders.create({
@@ -87,15 +157,9 @@ const createOrder = async (req, res) => {
             receipt: `reg_${registration._id}`
         });
 
-        const payment = await Payment.create({
-            registration: registration._id,
-            student: student._id,
-            amount: amountInPaise,
-            currency: 'INR',
-            gateway: 'razorpay',
-            gatewayOrderId: order.id,
-            status: 'created'
-        });
+        payment.gatewayOrderId = order.id;
+        await payment.save();
+        reservedPaymentId = null;
 
         return res.status(201).json({
             message: 'Payment order created successfully',
@@ -108,15 +172,17 @@ const createOrder = async (req, res) => {
             }
         });
     } catch (err) {
-        // Handle concurrent order creation race via the partial unique index
+        if (reservedPaymentId) {
+            await Payment.findByIdAndDelete(reservedPaymentId).catch(() => {});
+        }
+
         if (err && err.code === 11000 && req.body?.registrationId) {
             const existing = await Payment.findOne({
                 registration: req.body.registrationId,
-                gateway: 'razorpay',
                 status: { $in: ['created', 'pending'] }
             }).catch(() => null);
 
-            if (existing) {
+            if (existing && existing.gatewayOrderId) {
                 return res.status(200).json({
                     message: 'Existing payment order retrieved',
                     data: {
@@ -128,6 +194,10 @@ const createOrder = async (req, res) => {
                     }
                 });
             }
+
+            return res.status(409).json({
+                message: 'A payment order is already being created for this registration. Please retry.'
+            });
         }
 
         console.error(err);

@@ -6,8 +6,7 @@ const cors = require('cors')
 const app = express()
 
 // Parse incoming JSON payloads
-0 + -
-    app.use(express.json())
+app.use(express.json())
 
 // Restrict browser requests to the configured frontend origin
 app.use(cors({
