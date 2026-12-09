@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const Team = require('../models/team');
+const Registration = require('../models/registration');
 const Event = require('../models/event');
 const Fest = require('../models/fest');
 const User = require('../models/user');
@@ -213,6 +214,16 @@ const updateTeam = async (req, res) => {
         if (String(team.leader) !== String(req.user.id)) {
             return res.status(403).json({
                 message: 'Only the team leader can update the team'
+            });
+        }
+
+        const activeRegistration = await Registration.exists({
+            team: team._id,
+            status: { $in: ['pending', 'confirmed'] }
+        });
+        if (activeRegistration) {
+            return res.status(409).json({
+                message: 'Team details cannot be modified after an active registration exists'
             });
         }
 

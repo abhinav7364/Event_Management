@@ -50,7 +50,13 @@ const registrationSchema = new mongoose.Schema({
     }
 }, { timestamps: true });
 
-registrationSchema.index({ event: 1, participants: 1 });
+registrationSchema.index(
+    { event: 1, participants: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { status: { $in: ['pending', 'confirmed'] } }
+    }
+);
 registrationSchema.index({ event: 1, status: 1, holdExpiresAt: 1 });
 registrationSchema.index({ participants: 1 });
 

@@ -17,13 +17,44 @@ const buildActiveSeatFilter = (eventId, now) => ({
 });
 
 /**
+ * Atomically expires stale pending holds for an event and releases their reserved capacity.
+ */
+const releaseExpiredHolds = async (eventId, now) => {
+    const expiredHolds = await Registration.find({
+        event: eventId,
+        status: 'pending',
+        holdExpiresAt: { $lte: now }
+    }).select('_id registrationType seatCount participants');
+
+    for (const hold of expiredHolds) {
+        const transitioned = await Registration.findOneAndUpdate(
+            { _id: hold._id, status: 'pending' },
+            { status: 'expired', holdExpiresAt: null },
+            { new: true }
+        );
+
+        if (transitioned) {
+            const seats = hold.seatCount || (Array.isArray(hold.participants) ? hold.participants.length : 1);
+            const teams = hold.registrationType === 'team' ? 1 : 0;
+            await Event.findByIdAndUpdate(eventId, {
+                $inc: { reservedParticipants: -seats, reservedTeams: -teams }
+            });
+        }
+    }
+};
+
+/**
  * Registers an active student (individually or via a team) for a published event,
- * enforcing eligibility, participation rules, duplicate prevention, capacity limits,
- * and a 10-minute temporary seat hold for paid/hold registrations.
+ * enforcing eligibility, participation rules, duplicate prevention, atomic capacity reservation,
+ * and a 10-minute temporary seat hold for paid events.
  */
 const createRegistration = async (req, res) => {
+    let reservedEventId = null;
+    let seatDelta = 0;
+    let teamDelta = 0;
+
     try {
-        const { eventId, event: eventField, teamId, registrationType: requestedType, holdOnly } = req.body || {};
+        const { eventId, event: eventField, teamId, registrationType: requestedType } = req.body || {};
         const targetEventId = eventId || eventField;
 
         if (!targetEventId) {
@@ -88,6 +119,7 @@ const createRegistration = async (req, res) => {
 
         let participantIds = [student._id];
         let resolvedTeamId = null;
+        let seatCount = 1;
 
         if (registrationType === 'team') {
             if (!teamId || !mongoose.Types.ObjectId.isValid(teamId)) {
@@ -115,27 +147,30 @@ const createRegistration = async (req, res) => {
                 });
             }
 
+            // Phase 1 rule: validate intendedSize against event bounds without requiring all members upfront
             const minSize = targetEvent.minTeamSize || 1;
-            const maxSize = targetEvent.maxTeamSize || team.members.length;
-            if (team.members.length < minSize || (targetEvent.maxTeamSize && team.members.length > maxSize)) {
+            const maxSize = targetEvent.maxTeamSize || team.intendedSize;
+            if (team.intendedSize < minSize || (targetEvent.maxTeamSize && team.intendedSize > maxSize)) {
                 return res.status(400).json({
-                    message: `Team must have between ${minSize} and ${maxSize} members`
+                    message: `Team intendedSize must be between ${minSize} and ${maxSize}`
+                });
+            }
+
+            if (team.members.length > team.intendedSize) {
+                return res.status(400).json({
+                    message: 'Team members cannot exceed intendedSize'
                 });
             }
 
             participantIds = team.members;
             resolvedTeamId = team._id;
+            seatCount = team.intendedSize;
         }
 
-        // Expire any stale pending seat holds for this event before checking duplicates/capacity
-        await Registration.updateMany(
-            { event: targetEvent._id, status: 'pending', holdExpiresAt: { $lte: now } },
-            { status: 'expired' }
-        );
+        await releaseExpiredHolds(targetEvent._id, now);
 
         const activeFilter = buildActiveSeatFilter(targetEvent._id, now);
 
-        // Prevent duplicate student participation across confirmed and unexpired pending holds
         const duplicate = await Registration.exists({
             ...activeFilter,
             participants: { $in: participantIds }
@@ -147,32 +182,46 @@ const createRegistration = async (req, res) => {
             });
         }
 
-        // Enforce participant and team capacity limits across confirmed + active seat holds
-        const activeRegistrations = await Registration.find(activeFilter).select('registrationType seatCount participants');
+        // Atomically reserve participant and team capacity on the Event document
+        seatDelta = seatCount;
+        teamDelta = registrationType === 'team' ? 1 : 0;
 
-        const occupiedParticipants = activeRegistrations.reduce(
-            (sum, r) => sum + (r.seatCount || (Array.isArray(r.participants) ? r.participants.length : 1)),
-            0
-        );
-        const occupiedTeams = activeRegistrations.filter((r) => r.registrationType === 'team').length;
+        const capacityFilter = { _id: targetEvent._id, status: 'published' };
+        const exprConditions = [];
 
         if (targetEvent.maxParticipants !== null && targetEvent.maxParticipants !== undefined) {
-            if (occupiedParticipants + participantIds.length > targetEvent.maxParticipants) {
-                return res.status(409).json({
-                    message: 'Event participant capacity has been reached'
-                });
-            }
+            exprConditions.push({
+                $lte: [{ $add: [{ $ifNull: ['$reservedParticipants', 0] }, seatDelta] }, targetEvent.maxParticipants]
+            });
+        }
+        if (teamDelta > 0 && targetEvent.maxTeams !== null && targetEvent.maxTeams !== undefined) {
+            exprConditions.push({
+                $lte: [{ $add: [{ $ifNull: ['$reservedTeams', 0] }, teamDelta] }, targetEvent.maxTeams]
+            });
+        }
+        if (exprConditions.length === 1) {
+            capacityFilter.$expr = exprConditions[0];
+        } else if (exprConditions.length > 1) {
+            capacityFilter.$expr = { $and: exprConditions };
         }
 
-        if (registrationType === 'team' && targetEvent.maxTeams !== null && targetEvent.maxTeams !== undefined) {
-            if (occupiedTeams + 1 > targetEvent.maxTeams) {
-                return res.status(409).json({
-                    message: 'Event team capacity has been reached'
-                });
-            }
+        const reservedEvent = await Event.findOneAndUpdate(
+            capacityFilter,
+            { $inc: { reservedParticipants: seatDelta, reservedTeams: teamDelta } },
+            { new: true }
+        );
+
+        if (!reservedEvent) {
+            seatDelta = 0;
+            teamDelta = 0;
+            return res.status(409).json({
+                message: 'Event capacity has been reached'
+            });
         }
 
-        const shouldHold = Boolean(targetEvent.isPaid || holdOnly);
+        reservedEventId = targetEvent._id;
+
+        const shouldHold = Boolean(targetEvent.isPaid);
         const status = shouldHold ? 'pending' : 'confirmed';
         const holdExpiresAt = shouldHold ? new Date(now.getTime() + HOLD_DURATION_MS) : null;
 
@@ -183,18 +232,30 @@ const createRegistration = async (req, res) => {
             registeredBy: student._id,
             participants: participantIds,
             team: resolvedTeamId,
-            seatCount: participantIds.length,
+            seatCount,
             status,
             holdExpiresAt
         });
 
         return res.status(201).json({
             message: shouldHold
-                ? 'Seat reserved for 10 minutes. Confirm registration before expiry.'
+                ? 'Seat reserved for 10 minutes. Complete payment before expiry.'
                 : 'Registration confirmed',
             data: registration
         });
     } catch (err) {
+        if (reservedEventId && (seatDelta > 0 || teamDelta > 0)) {
+            await Event.findByIdAndUpdate(reservedEventId, {
+                $inc: { reservedParticipants: -seatDelta, reservedTeams: -teamDelta }
+            }).catch(() => {});
+        }
+
+        if (err && err.code === 11000) {
+            return res.status(409).json({
+                message: 'One or more participants are already registered or holding a seat for this event'
+            });
+        }
+
         console.error(err);
         return res.status(500).json({
             message: 'Something went wrong'
@@ -203,7 +264,7 @@ const createRegistration = async (req, res) => {
 };
 
 /**
- * Confirms an unexpired 10-minute temporary seat hold for the student who created it.
+ * Confirms an unexpired pending registration (blocked for paid events until payment verification is implemented).
  */
 const confirmRegistration = async (req, res) => {
     try {
@@ -240,9 +301,26 @@ const confirmRegistration = async (req, res) => {
             });
         }
 
+        const targetEvent = await Event.findById(registration.event);
+        if (targetEvent && targetEvent.isPaid) {
+            return res.status(403).json({
+                message: 'Payment verification is required before confirming a paid event registration'
+            });
+        }
+
         if (registration.holdExpiresAt && new Date(registration.holdExpiresAt) <= new Date()) {
-            registration.status = 'expired';
-            await registration.save();
+            const transitioned = await Registration.findOneAndUpdate(
+                { _id: registration._id, status: 'pending' },
+                { status: 'expired', holdExpiresAt: null },
+                { new: true }
+            );
+            if (transitioned) {
+                const seats = registration.seatCount || (Array.isArray(registration.participants) ? registration.participants.length : 1);
+                const teams = registration.registrationType === 'team' ? 1 : 0;
+                await Event.findByIdAndUpdate(registration.event, {
+                    $inc: { reservedParticipants: -seats, reservedTeams: -teams }
+                });
+            }
             return res.status(410).json({
                 message: 'Seat hold has expired'
             });
@@ -265,7 +343,7 @@ const confirmRegistration = async (req, res) => {
 };
 
 /**
- * Cancels a pending seat hold or confirmed registration, releasing its reserved capacity.
+ * Cancels a pending seat hold or confirmed registration, atomically releasing its reserved capacity.
  */
 const cancelRegistration = async (req, res) => {
     try {
@@ -277,32 +355,40 @@ const cancelRegistration = async (req, res) => {
             });
         }
 
-        const registration = await Registration.findById(id);
-        if (!registration) {
+        const existing = await Registration.findById(id);
+        if (!existing) {
             return res.status(404).json({
                 message: 'Registration not found'
             });
         }
 
-        if (String(registration.registeredBy) !== String(req.user.id)) {
+        if (String(existing.registeredBy) !== String(req.user.id)) {
             return res.status(403).json({
                 message: 'Access denied'
             });
         }
 
-        if (registration.status === 'cancelled' || registration.status === 'expired') {
+        const cancelled = await Registration.findOneAndUpdate(
+            { _id: id, registeredBy: req.user.id, status: { $in: ['pending', 'confirmed'] } },
+            { status: 'cancelled', holdExpiresAt: null },
+            { new: true }
+        );
+
+        if (!cancelled) {
             return res.status(400).json({
-                message: `Registration is already ${registration.status}`
+                message: `Registration is already ${existing.status}`
             });
         }
 
-        registration.status = 'cancelled';
-        registration.holdExpiresAt = null;
-        await registration.save();
+        const seats = cancelled.seatCount || (Array.isArray(cancelled.participants) ? cancelled.participants.length : 1);
+        const teams = cancelled.registrationType === 'team' ? 1 : 0;
+        await Event.findByIdAndUpdate(cancelled.event, {
+            $inc: { reservedParticipants: -seats, reservedTeams: -teams }
+        });
 
         return res.status(200).json({
             message: 'Registration cancelled',
-            data: registration
+            data: cancelled
         });
     } catch (err) {
         console.error(err);
