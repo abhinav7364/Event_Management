@@ -112,6 +112,31 @@ const createTeam = async (req, res) => {
             });
         }
 
+        const inOtherTeam = await Team.exists({
+            event: targetEvent._id,
+            members: { $in: members }
+        });
+        if (inOtherTeam) {
+            return res.status(409).json({
+                message: 'One or more members are already in a team for this event'
+            });
+        }
+
+        const now = new Date();
+        const alreadyRegistered = await Registration.exists({
+            event: targetEvent._id,
+            $or: [
+                { status: 'confirmed' },
+                { status: 'pending', holdExpiresAt: { $gt: now } }
+            ],
+            participants: { $in: members }
+        });
+        if (alreadyRegistered) {
+            return res.status(409).json({
+                message: 'One or more members are already registered for this event'
+            });
+        }
+
         const team = await Team.create({
             name: name.trim(),
             event: targetEvent._id,

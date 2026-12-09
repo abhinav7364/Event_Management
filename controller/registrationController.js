@@ -178,9 +178,22 @@ const createRegistration = async (req, res) => {
                 });
             }
 
-            participantIds = team.members;
-            resolvedTeamId = team._id;
-            seatCount = team.intendedSize;
+            // Acquire a write lock and verify version (__v) so concurrent membership edits cannot race
+            const lockedTeam = await Team.findOneAndUpdate(
+                { _id: team._id, ...(team.__v !== undefined ? { __v: team.__v } : {}) },
+                { $inc: { __v: 1 } },
+                { new: true, session }
+            );
+            if (!lockedTeam) {
+                await session.abortTransaction();
+                return res.status(409).json({
+                    message: 'Team membership changed concurrently. Please retry.'
+                });
+            }
+
+            participantIds = lockedTeam.members;
+            resolvedTeamId = lockedTeam._id;
+            seatCount = lockedTeam.intendedSize;
         }
 
         await releaseExpiredHolds(targetEvent._id, now, session);
