@@ -1,0 +1,33 @@
+const express = require('express');
+const verifytoken = require('../middleware/authMidleware');
+const authorizeRoles = require('../middleware/roleMiddleware');
+const {
+    createFest,
+    getPublishedFests,
+    getManageableFests,
+    getFestById,
+    updateFest,
+    updateFestStatus,
+    assignCoordinatorsToFest,
+    getFestCoordinators,
+    unassignCoordinatorFromFest
+} = require('../controller/festController');
+
+const router = express.Router();
+
+// Public fest discovery
+router.get('/', getPublishedFests);
+
+// College Admin & assigned Coordinator fest management
+router.get('/manage', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), getManageableFests);
+router.post('/', verifytoken, authorizeRoles('collegeAdmin'), createFest);
+router.get('/:id', getFestById);
+router.put('/:id', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), updateFest);
+router.patch('/:id/status', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), updateFestStatus);
+
+// Coordinator assignment management for a fest
+router.post('/:id/coordinators', verifytoken, authorizeRoles('collegeAdmin'), assignCoordinatorsToFest);
+router.get('/:id/coordinators', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), getFestCoordinators);
+router.delete('/:id/coordinators/:coordinatorId', verifytoken, authorizeRoles('collegeAdmin'), unassignCoordinatorFromFest);
+
+module.exports = router;

@@ -1,5 +1,4 @@
 const mongoose = require('mongoose')
-const coordinator = require('./coordinator')
 
 /**
  * Event schema representing college fest or standalone events managed by a coordinator.
@@ -7,11 +6,13 @@ const coordinator = require('./coordinator')
 const eventSchema = new mongoose.Schema({
     title:{
         type:String,
-        required:true
+        required:true,
+        trim:true
     },
     venue:{
         type:String,
-        required:true
+        required:true,
+        trim:true
     },
     date:{
         type:String,
@@ -21,13 +22,28 @@ const eventSchema = new mongoose.Schema({
         type:String,
     },
     description:{
-        type:String
+        type:String,
+        trim:true
+    },
+    fest:{
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'Fest',
+        default: null
+    },
+    college:{
+        type: mongoose.Schema.Types.ObjectId,
+        ref: 'College'
     },
     coordinator:{
         type: mongoose.Schema.Types.ObjectId,
-        ref: coordinator,
+        ref: 'User',
+    },
+    status:{
+        type:String,
+        enum:['draft', 'published'],
+        default:'draft'
     }
 
-})
+}, { timestamps: true })
 
 module.exports = mongoose.model("events",eventSchema)

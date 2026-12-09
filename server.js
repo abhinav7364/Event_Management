@@ -17,6 +17,7 @@ const authRouter = require('./routes/authroutes.js')
 const eventRouter = require('./routes/eventRoutes.js')
 const userRouter = require('./routes/usersRoutes.js')
 const collegeApplicationRouter = require('./routes/collegeApplicationRoutes.js')
+const festRouter = require('./routes/festRoutes.js')
 
 const db = require('./database/database.js')
 
@@ -28,6 +29,7 @@ app.get("/", (req, res,) => {
 // API route mounts
 app.use('/api/auth', authRouter)
 app.use('/api/events', eventRouter)
+app.use('/api/fests', festRouter)
 app.use('/api', collegeApplicationRouter)
 // app.use('/home/api/users',userRouter)
 
