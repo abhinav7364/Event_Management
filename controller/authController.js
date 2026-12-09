@@ -297,4 +297,69 @@ const login = async (req, res) => {
 };
 
 
-module.exports = { registerStudent, userLogin, registerCoordinator, coordinatorLogin, refreshAccessToken, login }
+const createCoordinator = async (req, res) => {
+    try {
+        const { username, email, password } = req.body || {};
+
+        if (!username || !email || !password) {
+            return res.status(400).json({
+                message: "Username, email, and password are required"
+            });
+        }
+
+        if (typeof password !== "string" || password.trim().length < 6) {
+            return res.status(400).json({
+                message: "Password must be at least 6 characters"
+            });
+        }
+
+        const collegeAdmin = await User.findById(req.user.id);
+
+        if (!collegeAdmin || !collegeAdmin.college) {
+            return res.status(403).json({
+                message: "College admin is not linked to a college"
+            });
+        }
+
+        const normalizedEmail = email.trim().toLowerCase();
+        const existingUser = await User.findOne({ email: normalizedEmail });
+
+        if (existingUser) {
+            return res.status(409).json({
+                message: "User with this email already exists"
+            });
+        }
+
+        const hashedPassword = await bcrypt.hash(password, 10);
+
+        const coordinator = await User.create({
+            username: username.trim(),
+            email: normalizedEmail,
+            password: hashedPassword,
+            role: "coordinator",
+            college: collegeAdmin.college,
+            isPasswordSet: true,
+            isActive: true
+        });
+
+        return res.status(201).json({
+            message: "Coordinator account created successfully",
+            data: {
+                id: coordinator._id,
+                username: coordinator.username,
+                email: coordinator.email,
+                role: coordinator.role,
+                college: coordinator.college,
+                isActive: coordinator.isActive
+            }
+        });
+    } catch (error) {
+        console.error(error);
+
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
+    }
+};
+
+module.exports = { registerStudent, userLogin, registerCoordinator, coordinatorLogin, refreshAccessToken, login, createCoordinator }

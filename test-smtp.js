@@ -1,20 +1,36 @@
 require("dotenv").config();
+
 const nodemailer = require("nodemailer");
+const dns = require("dns").promises;
 
-const port = Number(process.env.SMTP_PORT) || 587;
+async function testSMTP() {
+    try {
+        const { address } = await dns.lookup("smtp.gmail.com", {
+            family: 4
+        });
 
-const transporter = nodemailer.createTransport({
-    host: process.env.SMTP_HOST,
-    port,
-    secure: port === 465,
-    auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASS
-    },
-    logger: true,
-    debug: true
-});
+        console.log("Resolved Gmail IPv4:", address);
 
-transporter.verify()
-    .then(() => console.log("Nodemailer SMTP verification successful"))
-    .catch(err => console.error("Nodemailer SMTP verification failed:", err));
+        const transporter = nodemailer.createTransport({
+            host: address,
+            port: 587,
+            secure: false,
+            auth: {
+                user: process.env.SMTP_USER,
+                pass: process.env.SMTP_PASS
+            },
+            tls: {
+                servername: "smtp.gmail.com"
+            },
+            logger: true
+        });
+
+        await transporter.verify();
+
+        console.log("Nodemailer SMTP verification successful!");
+    } catch (error) {
+        console.error("SMTP test failed:", error);
+    }
+}
+
+testSMTP();
