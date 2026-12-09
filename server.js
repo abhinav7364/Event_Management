@@ -5,6 +5,9 @@ const cors = require('cors')
 
 const app = express()
 
+// Capture raw JSON body for Razorpay webhook signature verification before express.json() parses requests
+app.use('/api/payments/webhook', express.raw({ type: 'application/json' }))
+
 // Parse incoming JSON payloads
 app.use(express.json())
 

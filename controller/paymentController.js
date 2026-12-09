@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const mongoose = require('mongoose');
 const Payment = require('../models/payment');
+const WebhookEvent = require('../models/webhookEvent');
 const Registration = require('../models/registration');
 const Event = require('../models/event');
 const User = require('../models/user');
@@ -45,11 +46,15 @@ const expireRegistrationHold = async (registrationId, now) => {
             const seats = expired.seatCount || (Array.isArray(expired.participants) ? expired.participants.length : 1);
             const teams = expired.registrationType === 'team' ? 1 : 0;
 
-            await Event.findByIdAndUpdate(
+            const updatedEvent = await Event.findByIdAndUpdate(
                 expired.event,
                 { $inc: { reservedParticipants: -seats, reservedTeams: -teams } },
-                { session }
+                { new: true, session }
             );
+
+            if (!updatedEvent) {
+                throw new Error(`Associated event ${expired.event} not found while releasing expired hold`);
+            }
 
             await Payment.updateMany(
                 { registration: expired._id, status: { $in: ['created', 'pending'] } },
@@ -524,11 +529,14 @@ const verifyPayment = async (req, res) => {
                     if (expiredReg) {
                         const seats = expiredReg.seatCount || (Array.isArray(expiredReg.participants) ? expiredReg.participants.length : 1);
                         const teams = expiredReg.registrationType === 'team' ? 1 : 0;
-                        await Event.findByIdAndUpdate(
+                        const updatedEvent = await Event.findByIdAndUpdate(
                             expiredReg.event,
                             { $inc: { reservedParticipants: -seats, reservedTeams: -teams } },
-                            { session }
+                            { new: true, session }
                         );
+                        if (!updatedEvent) {
+                            throw new Error(`Associated event ${expiredReg.event} not found while releasing expired hold`);
+                        }
                     }
                 }
 
@@ -597,4 +605,75 @@ const verifyPayment = async (req, res) => {
     }
 };
 
-module.exports = { createOrder, verifyPayment };
+/**
+ * Receives and verifies Razorpay webhook requests using HMAC-SHA256 on the raw request body.
+ */
+const handleWebhook = async (req, res) => {
+    try {
+        const signature = req.headers['x-razorpay-signature'];
+        if (!signature || typeof signature !== 'string') {
+            return res.status(400).json({ message: 'Missing Razorpay webhook signature' });
+        }
+
+        const webhookSecret = process.env.RAZORPAY_WEBHOOK_SECRET;
+        if (!webhookSecret) {
+            return res.status(500).json({ message: 'Webhook secret is not configured' });
+        }
+
+        if (!Buffer.isBuffer(req.body)) {
+            return res.status(400).json({ message: 'Raw request body is required for webhook verification' });
+        }
+
+        const expectedSignature = crypto
+            .createHmac('sha256', webhookSecret)
+            .update(req.body)
+            .digest('hex');
+
+        const expectedBuf = Buffer.from(expectedSignature, 'utf8');
+        const providedBuf = Buffer.from(signature, 'utf8');
+        const signatureValid =
+            expectedBuf.length === providedBuf.length &&
+            crypto.timingSafeEqual(expectedBuf, providedBuf);
+
+        if (!signatureValid) {
+            return res.status(400).json({ message: 'Invalid webhook signature' });
+        }
+
+        let payload;
+        try {
+            payload = JSON.parse(req.body.toString('utf8'));
+        } catch (parseErr) {
+            return res.status(400).json({ message: 'Invalid JSON webhook payload' });
+        }
+
+        const eventId = req.headers['x-razorpay-event-id'] || payload?.id;
+        const eventType = payload?.event;
+
+        if (!eventId || !eventType) {
+            return res.status(400).json({ message: 'Webhook event ID and event type are required' });
+        }
+
+        await WebhookEvent.create({
+            eventId: String(eventId).trim(),
+            eventType: String(eventType).trim(),
+            status: 'received'
+        });
+
+        return res.status(200).json({
+            received: true,
+            message: 'Webhook received'
+        });
+    } catch (err) {
+        if (err && err.code === 11000) {
+            return res.status(200).json({
+                received: true,
+                duplicate: true,
+                message: 'Webhook event already received'
+            });
+        }
+        console.error('Webhook handling error:', err);
+        return res.status(500).json({ message: 'Something went wrong' });
+    }
+};
+
+module.exports = { createOrder, verifyPayment, handleWebhook };
