@@ -26,21 +26,45 @@ const parseFeeToPaise = (rawFee) => {
 };
 
 /**
- * Atomically expires a pending registration whose hold has elapsed and releases its reserved capacity once.
+ * Atomically expires an elapsed pending registration hold and releases its reserved Event capacity
+ * inside a MongoDB transaction so concurrent requests cannot release capacity twice.
  */
-const expireRegistrationHold = async (registration) => {
-    const expired = await Registration.findOneAndUpdate(
-        { _id: registration._id, status: 'pending' },
-        { status: 'expired', holdExpiresAt: null },
-        { new: true }
-    );
+const expireRegistrationHold = async (registrationId, now) => {
+    const session = await mongoose.startSession();
+    try {
+        session.startTransaction();
 
-    if (expired) {
-        const seats = expired.seatCount || (Array.isArray(expired.participants) ? expired.participants.length : 1);
-        const teams = expired.registrationType === 'team' ? 1 : 0;
-        await Event.findByIdAndUpdate(expired.event, {
-            $inc: { reservedParticipants: -seats, reservedTeams: -teams }
-        });
+        const expired = await Registration.findOneAndUpdate(
+            { _id: registrationId, status: 'pending', holdExpiresAt: { $lte: now } },
+            { status: 'expired', holdExpiresAt: null },
+            { new: true, session }
+        );
+
+        if (expired) {
+            const seats = expired.seatCount || (Array.isArray(expired.participants) ? expired.participants.length : 1);
+            const teams = expired.registrationType === 'team' ? 1 : 0;
+
+            await Event.findByIdAndUpdate(
+                expired.event,
+                { $inc: { reservedParticipants: -seats, reservedTeams: -teams } },
+                { session }
+            );
+
+            await Payment.updateMany(
+                { registration: expired._id, status: { $in: ['created', 'pending'] } },
+                { status: 'failed' },
+                { session }
+            );
+        }
+
+        await session.commitTransaction();
+    } catch (err) {
+        if (session.inTransaction()) {
+            await session.abortTransaction();
+        }
+        throw err;
+    } finally {
+        await session.endSession();
     }
 };
 
@@ -49,8 +73,6 @@ const expireRegistrationHold = async (registration) => {
  * owned by the authenticated student, computing the INR amount in paise from the Event.
  */
 const createOrder = async (req, res) => {
-    let reservedPaymentId = null;
-
     try {
         const { registrationId } = req.body || {};
 
@@ -84,7 +106,7 @@ const createOrder = async (req, res) => {
 
         const now = new Date();
         if (registration.holdExpiresAt && new Date(registration.holdExpiresAt) <= now) {
-            await expireRegistrationHold(registration);
+            await expireRegistrationHold(registration._id, now);
             return res.status(410).json({ message: 'Seat hold has expired' });
         }
 
@@ -115,7 +137,6 @@ const createOrder = async (req, res) => {
                     });
                 }
 
-                // Invalidate stale unsubmitted 'created' payment before issuing a replacement order
                 await Payment.findOneAndUpdate(
                     { _id: existingPayment._id, status: 'created' },
                     { status: 'failed' }
@@ -133,7 +154,7 @@ const createOrder = async (req, res) => {
                 });
             } else {
                 return res.status(409).json({
-                    message: 'A payment order is already being created for this registration. Please retry.'
+                    message: 'A payment order is already in progress or awaiting reconciliation for this registration.'
                 });
             }
         }
@@ -148,18 +169,44 @@ const createOrder = async (req, res) => {
             gatewayOrderId: null,
             status: 'created'
         });
-        reservedPaymentId = payment._id;
 
-        const razorpay = getRazorpayClient();
-        const order = await razorpay.orders.create({
-            amount: amountInPaise,
-            currency: 'INR',
-            receipt: `reg_${registration._id}`
-        });
+        let order;
+        try {
+            const razorpay = getRazorpayClient();
+            order = await razorpay.orders.create({
+                amount: amountInPaise,
+                currency: 'INR',
+                receipt: `reg_${registration._id}`,
+                notes: {
+                    registrationId: String(registration._id),
+                    paymentId: String(payment._id)
+                }
+            });
+        } catch (gatewayErr) {
+            // Gateway call failed before any Razorpay order was created; release the placeholder slot
+            await Payment.findByIdAndDelete(payment._id).catch(() => {});
+            console.error('Razorpay order creation failed:', gatewayErr);
+            return res.status(502).json({
+                message: 'Payment gateway error. Please try again.'
+            });
+        }
 
-        payment.gatewayOrderId = order.id;
-        await payment.save();
-        reservedPaymentId = null;
+        try {
+            payment.gatewayOrderId = order.id;
+            await payment.save();
+        } catch (dbErr) {
+            // Preserve the Payment record so retries cannot create a duplicate Razorpay order
+            console.error('Failed to persist gatewayOrderId; reconciliation required:', {
+                paymentId: payment._id,
+                registrationId: registration._id,
+                gatewayOrderId: order.id,
+                amount: amountInPaise,
+                error: dbErr.message
+            });
+            return res.status(500).json({
+                message: 'Payment order created with gateway but failed to save locally. Please retry shortly or contact support.'
+            });
+        }
 
         return res.status(201).json({
             message: 'Payment order created successfully',
@@ -172,10 +219,6 @@ const createOrder = async (req, res) => {
             }
         });
     } catch (err) {
-        if (reservedPaymentId) {
-            await Payment.findByIdAndDelete(reservedPaymentId).catch(() => {});
-        }
-
         if (err && err.code === 11000 && req.body?.registrationId) {
             const existing = await Payment.findOne({
                 registration: req.body.registrationId,
@@ -196,7 +239,7 @@ const createOrder = async (req, res) => {
             }
 
             return res.status(409).json({
-                message: 'A payment order is already being created for this registration. Please retry.'
+                message: 'A payment order is already in progress or awaiting reconciliation for this registration.'
             });
         }
 
