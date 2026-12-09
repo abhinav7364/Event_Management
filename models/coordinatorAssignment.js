@@ -22,12 +22,18 @@ const coordinatorAssignmentSchema = new mongoose.Schema({
     fest: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Fest',
-        default: null
+        default: null,
+        required: function () {
+            return this.assignmentType === 'fest';
+        }
     },
     event: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'events',
-        default: null
+        default: null,
+        required: function () {
+            return this.assignmentType === 'event';
+        }
     },
     assignedBy: {
         type: mongoose.Schema.Types.ObjectId,
@@ -44,6 +50,21 @@ const coordinatorAssignmentSchema = new mongoose.Schema({
     }
 }, { timestamps: true });
 
-coordinatorAssignmentSchema.index({ coordinator: 1, fest: 1, isActive: 1 });
+// Prevent duplicate active assignments while allowing historical inactive records
+coordinatorAssignmentSchema.index(
+    { coordinator: 1, fest: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { assignmentType: 'fest', isActive: true }
+    }
+);
+
+coordinatorAssignmentSchema.index(
+    { coordinator: 1, event: 1 },
+    {
+        unique: true,
+        partialFilterExpression: { assignmentType: 'event', isActive: true }
+    }
+);
 
 module.exports = mongoose.model('CoordinatorAssignment', coordinatorAssignmentSchema);

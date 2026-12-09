@@ -5,6 +5,7 @@ const {
     createFest,
     getPublishedFests,
     getManageableFests,
+    getManageableFestById,
     getFestById,
     updateFest,
     updateFestStatus,
@@ -20,6 +21,7 @@ router.get('/', getPublishedFests);
 
 // College Admin & assigned Coordinator fest management
 router.get('/manage', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), getManageableFests);
+router.get('/manage/:id', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), getManageableFestById);
 router.post('/', verifytoken, authorizeRoles('collegeAdmin'), createFest);
 router.get('/:id', getFestById);
 router.put('/:id', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), updateFest);

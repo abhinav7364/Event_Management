@@ -5,24 +5,28 @@ const Fest = require('../models/fest');
 const CoordinatorAssignment = require('../models/coordinatorAssignment');
 
 /**
- * Checks if a coordinator can manage a given event (either as its creator or as an assigned fest coordinator).
+ * Checks if a coordinator can manage a given event (creator, active event-level assignment, or active fest-level assignment).
  */
 const canManageEvent = async (coordinatorId, targetEvent) => {
     if (targetEvent.coordinator && targetEvent.coordinator.toString() === coordinatorId.toString()) {
         return true;
     }
 
+    const assignmentConditions = [
+        { event: targetEvent._id, assignmentType: 'event' }
+    ];
+
     if (targetEvent.fest) {
-        const assigned = await CoordinatorAssignment.exists({
-            coordinator: coordinatorId,
-            fest: targetEvent.fest,
-            assignmentType: 'fest',
-            isActive: true
-        });
-        return Boolean(assigned);
+        assignmentConditions.push({ fest: targetEvent.fest, assignmentType: 'fest' });
     }
 
-    return false;
+    const assigned = await CoordinatorAssignment.exists({
+        coordinator: coordinatorId,
+        isActive: true,
+        $or: assignmentConditions
+    });
+
+    return Boolean(assigned);
 };
 
 /**
@@ -33,9 +37,16 @@ const createEvent = async (req, res) => {
         const { title, venue, date, time, description, fest, festId } = req.body || {};
         const targetFestId = fest || festId || null;
 
-        if (!title || !venue || !date) {
+        if (!title || typeof title !== 'string' || !title.trim() || !venue || typeof venue !== 'string' || !venue.trim() || !date) {
             return res.status(400).json({
                 message: "Title, venue, and date are required"
+            });
+        }
+
+        const parsedDate = new Date(date);
+        if (Number.isNaN(parsedDate.getTime())) {
+            return res.status(400).json({
+                message: "Invalid event date"
             });
         }
 
@@ -45,6 +56,12 @@ const createEvent = async (req, res) => {
         if (!coordinator) {
             return res.status(401).json({
                 message: "Coordinator not found"
+            });
+        }
+
+        if (!coordinator.college) {
+            return res.status(403).json({
+                message: "Coordinator is not linked to a college"
             });
         }
 
@@ -83,9 +100,9 @@ const createEvent = async (req, res) => {
         }
 
         const newEvent = await event.create({
-            title,
-            venue,
-            date,
+            title: title.trim(),
+            venue: venue.trim(),
+            date: parsedDate,
             time,
             description,
             fest: targetFestId,
@@ -108,23 +125,29 @@ const createEvent = async (req, res) => {
 };
 
 /**
- * Returns all events belonging to the authenticated coordinator or their assigned fests.
+ * Returns all events owned by or assigned (directly or via fest) to the authenticated coordinator.
  */
 const getCoordinatorEvents = async (req, res) => {
     try {
         const coordinatorId = req.user.id;
 
-        const festAssignments = await CoordinatorAssignment.find({
+        const assignments = await CoordinatorAssignment.find({
             coordinator: coordinatorId,
-            assignmentType: 'fest',
             isActive: true
-        }).select('fest');
+        }).select('assignmentType fest event');
 
-        const assignedFestIds = festAssignments.map((a) => a.fest).filter(Boolean);
+        const assignedFestIds = assignments
+            .filter((a) => a.assignmentType === 'fest' && a.fest)
+            .map((a) => a.fest);
+
+        const assignedEventIds = assignments
+            .filter((a) => a.assignmentType === 'event' && a.event)
+            .map((a) => a.event);
 
         const events = await event.find({
             $or: [
                 { coordinator: coordinatorId },
+                ...(assignedEventIds.length > 0 ? [{ _id: { $in: assignedEventIds } }] : []),
                 ...(assignedFestIds.length > 0 ? [{ fest: { $in: assignedFestIds } }] : [])
             ]
         }).populate('fest', 'title status');
@@ -215,9 +238,25 @@ const updateEvent = async (req, res) => {
 
         const { title, venue, date, time, description } = req.body || {};
 
-        if (title !== undefined) targetEvent.title = title;
-        if (venue !== undefined) targetEvent.venue = venue;
-        if (date !== undefined) targetEvent.date = date;
+        if (title !== undefined) {
+            if (typeof title !== 'string' || !title.trim()) {
+                return res.status(400).json({ message: "Title cannot be empty" });
+            }
+            targetEvent.title = title.trim();
+        }
+        if (venue !== undefined) {
+            if (typeof venue !== 'string' || !venue.trim()) {
+                return res.status(400).json({ message: "Venue cannot be empty" });
+            }
+            targetEvent.venue = venue.trim();
+        }
+        if (date !== undefined) {
+            const parsedDate = new Date(date);
+            if (Number.isNaN(parsedDate.getTime())) {
+                return res.status(400).json({ message: "Invalid event date" });
+            }
+            targetEvent.date = parsedDate;
+        }
         if (time !== undefined) targetEvent.time = time;
         if (description !== undefined) targetEvent.description = description;
 

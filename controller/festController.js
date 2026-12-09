@@ -33,7 +33,7 @@ const createFest = async (req, res) => {
     try {
         const { title, description, startDate, endDate, venue } = req.body || {};
 
-        if (!title || !startDate || !endDate) {
+        if (!title || typeof title !== 'string' || !title.trim() || !startDate || !endDate) {
             return res.status(400).json({
                 message: 'Title, startDate, and endDate are required'
             });
@@ -101,7 +101,7 @@ const getPublishedFests = async (req, res) => {
         }
 
         const fests = await Fest.find(filter)
-            .populate('college', 'name collegeId email')
+            .populate('college', 'name collegeId')
             .sort({ startDate: 1 });
 
         return res.status(200).json({
@@ -158,7 +158,7 @@ const getManageableFests = async (req, res) => {
 };
 
 /**
- * Fetches a single published fest by ID.
+ * Fetches a single published fest by ID (public).
  */
 const getFestById = async (req, res) => {
     try {
@@ -170,11 +170,52 @@ const getFestById = async (req, res) => {
             });
         }
 
-        const fest = await Fest.findById(id).populate('college', 'name collegeId email');
+        const fest = await Fest.findOne({ _id: id, status: 'published' })
+            .populate('college', 'name collegeId');
 
         if (!fest) {
             return res.status(404).json({
                 message: 'Fest not found'
+            });
+        }
+
+        return res.status(200).json({
+            message: 'Fest fetched successfully',
+            data: fest
+        });
+    } catch (err) {
+        console.error(err);
+        return res.status(500).json({
+            message: 'Something went wrong'
+        });
+    }
+};
+
+/**
+ * Fetches any fest (including drafts) for its College Admin or an assigned fest Coordinator.
+ */
+const getManageableFestById = async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: 'Invalid fest ID'
+            });
+        }
+
+        const fest = await Fest.findById(id).populate('college', 'name collegeId');
+
+        if (!fest) {
+            return res.status(404).json({
+                message: 'Fest not found'
+            });
+        }
+
+        const allowed = await canManageFest(req.user.id, req.user.role, fest);
+        if (!allowed) {
+            return res.status(403).json({
+                message: 'Access denied: you cannot manage this fest'
             });
         }
 
@@ -220,7 +261,12 @@ const updateFest = async (req, res) => {
 
         const { title, description, startDate, endDate, venue } = req.body || {};
 
-        if (title !== undefined) fest.title = String(title).trim();
+        if (title !== undefined) {
+            if (typeof title !== 'string' || !title.trim()) {
+                return res.status(400).json({ message: 'Title cannot be empty' });
+            }
+            fest.title = title.trim();
+        }
         if (description !== undefined) fest.description = description;
         if (venue !== undefined) fest.venue = venue;
 
@@ -481,6 +527,19 @@ const unassignCoordinatorFromFest = async (req, res) => {
             });
         }
 
+        const fest = await Fest.findById(id);
+        if (!fest) {
+            return res.status(404).json({
+                message: 'Fest not found'
+            });
+        }
+
+        if (fest.college.toString() !== collegeAdmin.college.toString()) {
+            return res.status(403).json({
+                message: 'Access denied: fest belongs to another college'
+            });
+        }
+
         const assignment = await CoordinatorAssignment.findOneAndUpdate(
             {
                 fest: id,
@@ -518,6 +577,7 @@ module.exports = {
     createFest,
     getPublishedFests,
     getManageableFests,
+    getManageableFestById,
     getFestById,
     updateFest,
     updateFestStatus,
