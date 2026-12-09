@@ -701,20 +701,33 @@ const processPaymentCaptured = async (paymentEntity, webhookEventId) => {
                     ? `Webhook payment.captured received for already-refunded payment with different gatewayPaymentId (${rzpPaymentId})`
                     : `Webhook payment.captured received after payment was already refunded (${rzpPaymentId})`;
 
-            await Payment.findByIdAndUpdate(
+            const updatedRefundedPayment = await Payment.findByIdAndUpdate(
                 payment._id,
                 {
                     needsRefund: false,
                     reconciliationNote: payment.reconciliationNote || note
                 },
-                { session }
+                { new: true, session }
             );
 
-            await WebhookEvent.findByIdAndUpdate(
+            if (!updatedRefundedPayment) {
+                await session.abortTransaction();
+                await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed', processingStartedAt: null });
+                return { statusCode: 500, body: { message: 'Failed to update refunded payment reconciliation note; retryable' } };
+            }
+
+            const updatedWebhook = await WebhookEvent.findByIdAndUpdate(
                 webhookEventId,
                 { status: 'ignored', processingStartedAt: null },
-                { session }
+                { new: true, session }
             );
+
+            if (!updatedWebhook) {
+                await session.abortTransaction();
+                await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'failed', processingStartedAt: null }).catch(() => {});
+                return { statusCode: 500, body: { message: 'Failed to update webhook event status; retryable' } };
+            }
+
             await session.commitTransaction();
 
             return {
