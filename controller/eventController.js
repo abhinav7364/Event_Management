@@ -238,7 +238,7 @@ const createEvent = async (req, res) => {
     }
     catch (error) {
         if (createdEvent) {
-            await event.findByIdAndDelete(createdEvent._id).catch(() => {});
+            await event.findByIdAndDelete(createdEvent._id).catch(() => { });
         }
         console.log("Event creation error:", error);
 
