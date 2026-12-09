@@ -4,13 +4,19 @@ const User = require('../models/user');
 const Fest = require('../models/fest');
 const CoordinatorAssignment = require('../models/coordinatorAssignment');
 
+const getActiveCollegeAdmin = (userId) =>
+    User.findOne({ _id: userId, role: 'collegeAdmin', isActive: true });
+
 /**
- * Checks if a coordinator can manage a given event (creator, active event-level assignment, or active fest-level assignment).
+ * Checks if an active coordinator can manage a given event via an active event-level or fest-level assignment.
  */
 const canManageEvent = async (coordinatorId, targetEvent) => {
-    if (targetEvent.coordinator && targetEvent.coordinator.toString() === coordinatorId.toString()) {
-        return true;
-    }
+    const isActiveCoordinator = await User.exists({
+        _id: coordinatorId,
+        role: 'coordinator',
+        isActive: true
+    });
+    if (!isActiveCoordinator) return false;
 
     const assignmentConditions = [
         { event: targetEvent._id, assignmentType: 'event' }
@@ -30,9 +36,12 @@ const canManageEvent = async (coordinatorId, targetEvent) => {
 };
 
 /**
- * Creates a new event (standalone or linked to an assigned fest) owned by the authenticated coordinator.
+ * Creates a new event (standalone or linked to an assigned fest).
+ * Standalone events automatically create an active event-level assignment for the creator.
  */
 const createEvent = async (req, res) => {
+    let createdEvent = null;
+
     try {
         const { title, venue, date, time, description, fest, festId } = req.body || {};
         const targetFestId = fest || festId || null;
@@ -79,7 +88,7 @@ const createEvent = async (req, res) => {
                 });
             }
 
-            if (coordinator.college && targetFest.college.toString() !== coordinator.college.toString()) {
+            if (targetFest.college.toString() !== coordinator.college.toString()) {
                 return res.status(403).json({
                     message: "Access denied: fest belongs to another college"
                 });
@@ -99,7 +108,7 @@ const createEvent = async (req, res) => {
             }
         }
 
-        const newEvent = await event.create({
+        createdEvent = await event.create({
             title: title.trim(),
             venue: venue.trim(),
             date: parsedDate,
@@ -110,12 +119,27 @@ const createEvent = async (req, res) => {
             coordinator: coordinatorId
         });
 
+        // Standalone events grant creator access via a revocable event-level assignment
+        if (!targetFestId) {
+            await CoordinatorAssignment.create({
+                coordinator: coordinatorId,
+                college: coordinator.college,
+                assignmentType: 'event',
+                event: createdEvent._id,
+                assignedBy: coordinatorId,
+                isActive: true
+            });
+        }
+
         return res.status(201).json({
             message: "Event created",
-            Event: newEvent
+            Event: createdEvent
         });
     }
     catch (error) {
+        if (createdEvent) {
+            await event.findByIdAndDelete(createdEvent._id).catch(() => {});
+        }
         console.log("Event creation error:", error);
 
         return res.status(500).json({
@@ -125,11 +149,22 @@ const createEvent = async (req, res) => {
 };
 
 /**
- * Returns all events owned by or assigned (directly or via fest) to the authenticated coordinator.
+ * Returns all events the authenticated coordinator is currently authorized to manage via active assignments.
  */
 const getCoordinatorEvents = async (req, res) => {
     try {
         const coordinatorId = req.user.id;
+
+        const isActiveCoordinator = await User.exists({
+            _id: coordinatorId,
+            role: 'coordinator',
+            isActive: true
+        });
+        if (!isActiveCoordinator) {
+            return res.status(403).json({
+                message: "Coordinator account is inactive or not found"
+            });
+        }
 
         const assignments = await CoordinatorAssignment.find({
             coordinator: coordinatorId,
@@ -144,13 +179,22 @@ const getCoordinatorEvents = async (req, res) => {
             .filter((a) => a.assignmentType === 'event' && a.event)
             .map((a) => a.event);
 
-        const events = await event.find({
-            $or: [
-                { coordinator: coordinatorId },
-                ...(assignedEventIds.length > 0 ? [{ _id: { $in: assignedEventIds } }] : []),
-                ...(assignedFestIds.length > 0 ? [{ fest: { $in: assignedFestIds } }] : [])
-            ]
-        }).populate('fest', 'title status');
+        if (assignedFestIds.length === 0 && assignedEventIds.length === 0) {
+            return res.status(200).json({
+                message: "Events fetched successfully",
+                events: []
+            });
+        }
+
+        const orConditions = [];
+        if (assignedEventIds.length > 0) {
+            orConditions.push({ _id: { $in: assignedEventIds } });
+        }
+        if (assignedFestIds.length > 0) {
+            orConditions.push({ fest: { $in: assignedFestIds } });
+        }
+
+        const events = await event.find({ $or: orConditions }).populate('fest', 'title status');
 
         return res.status(200).json({
             message: "Events fetched successfully",
@@ -167,7 +211,7 @@ const getCoordinatorEvents = async (req, res) => {
 };
 
 /**
- * Fetches a single event by ID, scoped to the authenticated coordinator or assigned fest coordinator.
+ * Fetches a single event by ID, scoped to coordinators with an active assignment.
  */
 const singleEvent = async (req, res) => {
     try {
@@ -210,7 +254,7 @@ const singleEvent = async (req, res) => {
 };
 
 /**
- * Updates an event managed by the authenticated coordinator or assigned fest coordinator.
+ * Updates an event managed by a coordinator with an active assignment.
  */
 const updateEvent = async (req, res) => {
     try {
@@ -276,7 +320,7 @@ const updateEvent = async (req, res) => {
 };
 
 /**
- * Publishes or unpublishes an event managed by the authenticated coordinator or assigned fest coordinator.
+ * Publishes or unpublishes an event managed by a coordinator with an active assignment.
  */
 const updateEventStatus = async (req, res) => {
     try {
@@ -326,7 +370,7 @@ const updateEventStatus = async (req, res) => {
 };
 
 /**
- * Lists published events belonging to a specific fest.
+ * Lists published events belonging to a published fest.
  */
 const getFestEvents = async (req, res) => {
     try {
@@ -335,6 +379,13 @@ const getFestEvents = async (req, res) => {
         if (!mongoose.Types.ObjectId.isValid(festId)) {
             return res.status(400).json({
                 message: "Invalid fest ID"
+            });
+        }
+
+        const isPublishedFest = await Fest.exists({ _id: festId, status: 'published' });
+        if (!isPublishedFest) {
+            return res.status(404).json({
+                message: "Fest not found"
             });
         }
 
@@ -356,11 +407,238 @@ const getFestEvents = async (req, res) => {
     }
 };
 
+/**
+ * Assigns one or more active coordinators from the same college to an event (College Admin only).
+ */
+const assignCoordinatorsToEvent = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { coordinatorIds, coordinatorId } = req.body || {};
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: "Invalid event ID"
+            });
+        }
+
+        const ids = Array.isArray(coordinatorIds)
+            ? coordinatorIds
+            : coordinatorId
+                ? [coordinatorId]
+                : [];
+
+        if (ids.length === 0) {
+            return res.status(400).json({
+                message: "Provide coordinatorIds (array) or coordinatorId"
+            });
+        }
+
+        for (const cid of ids) {
+            if (!mongoose.Types.ObjectId.isValid(cid)) {
+                return res.status(400).json({
+                    message: `Invalid coordinator ID: ${cid}`
+                });
+            }
+        }
+
+        const collegeAdmin = await getActiveCollegeAdmin(req.user.id);
+        if (!collegeAdmin || !collegeAdmin.college) {
+            return res.status(403).json({
+                message: "College admin is not linked to a college"
+            });
+        }
+
+        const targetEvent = await event.findById(id);
+        if (!targetEvent) {
+            return res.status(404).json({
+                message: "Event not found"
+            });
+        }
+
+        if (!targetEvent.college || targetEvent.college.toString() !== collegeAdmin.college.toString()) {
+            return res.status(403).json({
+                message: "Access denied: event belongs to another college"
+            });
+        }
+
+        const uniqueIds = [...new Set(ids.map(String))];
+        const coordinators = await User.find({
+            _id: { $in: uniqueIds },
+            role: 'coordinator',
+            college: collegeAdmin.college,
+            isActive: true
+        });
+
+        if (coordinators.length !== uniqueIds.length) {
+            return res.status(400).json({
+                message: "One or more coordinators are invalid, inactive, or belong to another college"
+            });
+        }
+
+        const existingActive = await CoordinatorAssignment.find({
+            event: targetEvent._id,
+            coordinator: { $in: uniqueIds },
+            assignmentType: 'event',
+            isActive: true
+        });
+
+        const alreadyAssignedSet = new Set(existingActive.map((a) => a.coordinator.toString()));
+        const toCreate = uniqueIds
+            .filter((cid) => !alreadyAssignedSet.has(cid))
+            .map((cid) => ({
+                coordinator: cid,
+                college: collegeAdmin.college,
+                assignmentType: 'event',
+                event: targetEvent._id,
+                assignedBy: collegeAdmin._id,
+                isActive: true
+            }));
+
+        const createdAssignments = toCreate.length > 0
+            ? await CoordinatorAssignment.insertMany(toCreate)
+            : [];
+
+        return res.status(200).json({
+            message: "Coordinators assigned to event successfully",
+            data: {
+                newlyAssigned: createdAssignments,
+                alreadyAssignedCount: alreadyAssignedSet.size
+            }
+        });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
+    }
+};
+
+/**
+ * Lists active event-level coordinators assigned to an event.
+ */
+const getEventCoordinators = async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: "Invalid event ID"
+            });
+        }
+
+        const targetEvent = await event.findById(id);
+        if (!targetEvent) {
+            return res.status(404).json({
+                message: "Event not found"
+            });
+        }
+
+        let allowed = false;
+        if (req.user.role === 'collegeAdmin') {
+            const admin = await getActiveCollegeAdmin(req.user.id);
+            allowed = Boolean(admin && admin.college && targetEvent.college && admin.college.toString() === targetEvent.college.toString());
+        } else if (req.user.role === 'coordinator') {
+            allowed = await canManageEvent(req.user.id, targetEvent);
+        }
+
+        if (!allowed) {
+            return res.status(403).json({
+                message: "Access denied"
+            });
+        }
+
+        const assignments = await CoordinatorAssignment.find({
+            event: targetEvent._id,
+            assignmentType: 'event',
+            isActive: true
+        }).populate('coordinator', 'name username role isActive');
+
+        return res.status(200).json({
+            message: "Event coordinators fetched successfully",
+            data: assignments
+        });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
+    }
+};
+
+/**
+ * Deactivates a coordinator's event-level assignment while preserving assignment history (College Admin only).
+ */
+const unassignCoordinatorFromEvent = async (req, res) => {
+    try {
+        const { id, coordinatorId } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id) || !mongoose.Types.ObjectId.isValid(coordinatorId)) {
+            return res.status(400).json({
+                message: "Invalid event or coordinator ID"
+            });
+        }
+
+        const collegeAdmin = await getActiveCollegeAdmin(req.user.id);
+        if (!collegeAdmin || !collegeAdmin.college) {
+            return res.status(403).json({
+                message: "College admin is not linked to a college"
+            });
+        }
+
+        const targetEvent = await event.findById(id);
+        if (!targetEvent) {
+            return res.status(404).json({
+                message: "Event not found"
+            });
+        }
+
+        if (!targetEvent.college || targetEvent.college.toString() !== collegeAdmin.college.toString()) {
+            return res.status(403).json({
+                message: "Access denied: event belongs to another college"
+            });
+        }
+
+        const assignment = await CoordinatorAssignment.findOneAndUpdate(
+            {
+                event: id,
+                coordinator: coordinatorId,
+                college: collegeAdmin.college,
+                assignmentType: 'event',
+                isActive: true
+            },
+            {
+                isActive: false,
+                unassignedAt: new Date()
+            },
+            { new: true }
+        );
+
+        if (!assignment) {
+            return res.status(404).json({
+                message: "Active coordinator assignment not found"
+            });
+        }
+
+        return res.status(200).json({
+            message: "Coordinator unassigned from event",
+            data: assignment
+        });
+    } catch (error) {
+        console.error(error);
+        return res.status(500).json({
+            message: "Something went wrong"
+        });
+    }
+};
+
 module.exports = {
     createEvent,
     getCoordinatorEvents,
     singleEvent,
     updateEvent,
     updateEventStatus,
-    getFestEvents
+    getFestEvents,
+    assignCoordinatorsToEvent,
+    getEventCoordinators,
+    unassignCoordinatorFromEvent
 };

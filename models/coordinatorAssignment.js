@@ -25,6 +25,12 @@ const coordinatorAssignmentSchema = new mongoose.Schema({
         default: null,
         required: function () {
             return this.assignmentType === 'fest';
+        },
+        validate: {
+            validator: function (val) {
+                return this.assignmentType !== 'event' || val == null;
+            },
+            message: 'fest cannot be set when assignmentType is "event"'
         }
     },
     event: {
@@ -33,6 +39,12 @@ const coordinatorAssignmentSchema = new mongoose.Schema({
         default: null,
         required: function () {
             return this.assignmentType === 'event';
+        },
+        validate: {
+            validator: function (val) {
+                return this.assignmentType !== 'fest' || val == null;
+            },
+            message: 'event cannot be set when assignmentType is "fest"'
         }
     },
     assignedBy: {

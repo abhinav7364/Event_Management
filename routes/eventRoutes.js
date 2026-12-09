@@ -5,7 +5,10 @@ const {
     singleEvent,
     updateEvent,
     updateEventStatus,
-    getFestEvents
+    getFestEvents,
+    assignCoordinatorsToEvent,
+    getEventCoordinators,
+    unassignCoordinatorFromEvent
 } = require('../controller/eventController')
 const verifytoken = require('../middleware/authMidleware')
 const authorizeRoles = require('../middleware/roleMiddleware')
@@ -21,5 +24,10 @@ router.get('/coordinator/events', verifytoken, authorizeRoles('coordinator'), ge
 router.get('/coordinator/events/:id', verifytoken, authorizeRoles('coordinator'), singleEvent)
 router.put('/coordinator/events/:id', verifytoken, authorizeRoles('coordinator'), updateEvent)
 router.patch('/coordinator/events/:id/status', verifytoken, authorizeRoles('coordinator'), updateEventStatus)
+
+// Event-level coordinator assignment management
+router.post('/:id/coordinators', verifytoken, authorizeRoles('collegeAdmin'), assignCoordinatorsToEvent)
+router.get('/:id/coordinators', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), getEventCoordinators)
+router.delete('/:id/coordinators/:coordinatorId', verifytoken, authorizeRoles('collegeAdmin'), unassignCoordinatorFromEvent)
 
 module.exports = router

@@ -3,17 +3,23 @@ const Fest = require('../models/fest');
 const User = require('../models/user');
 const CoordinatorAssignment = require('../models/coordinatorAssignment');
 
+const getActiveCollegeAdmin = (userId) =>
+    User.findOne({ _id: userId, role: 'collegeAdmin', isActive: true });
+
 /**
- * Checks whether the authenticated user (College Admin of the fest's college or an assigned fest coordinator)
+ * Checks whether the authenticated user (active College Admin of the fest's college or an active assigned fest coordinator)
  * is authorized to manage the given fest.
  */
 const canManageFest = async (userId, userRole, fest) => {
     if (userRole === 'collegeAdmin') {
-        const admin = await User.findById(userId);
+        const admin = await getActiveCollegeAdmin(userId);
         return Boolean(admin && admin.college && admin.college.toString() === fest.college.toString());
     }
 
     if (userRole === 'coordinator') {
+        const isActiveCoordinator = await User.exists({ _id: userId, role: 'coordinator', isActive: true });
+        if (!isActiveCoordinator) return false;
+
         const assigned = await CoordinatorAssignment.exists({
             coordinator: userId,
             fest: fest._id,
@@ -54,7 +60,7 @@ const createFest = async (req, res) => {
             });
         }
 
-        const collegeAdmin = await User.findById(req.user.id);
+        const collegeAdmin = await getActiveCollegeAdmin(req.user.id);
 
         if (!collegeAdmin || !collegeAdmin.college) {
             return res.status(403).json({
@@ -123,7 +129,7 @@ const getPublishedFests = async (req, res) => {
 const getManageableFests = async (req, res) => {
     try {
         if (req.user.role === 'collegeAdmin') {
-            const admin = await User.findById(req.user.id);
+            const admin = await getActiveCollegeAdmin(req.user.id);
             if (!admin || !admin.college) {
                 return res.status(403).json({
                     message: 'College admin is not linked to a college'
@@ -390,7 +396,7 @@ const assignCoordinatorsToFest = async (req, res) => {
             }
         }
 
-        const collegeAdmin = await User.findById(req.user.id);
+        const collegeAdmin = await getActiveCollegeAdmin(req.user.id);
         if (!collegeAdmin || !collegeAdmin.college) {
             return res.status(403).json({
                 message: 'College admin is not linked to a college'
@@ -520,7 +526,7 @@ const unassignCoordinatorFromFest = async (req, res) => {
             });
         }
 
-        const collegeAdmin = await User.findById(req.user.id);
+        const collegeAdmin = await getActiveCollegeAdmin(req.user.id);
         if (!collegeAdmin || !collegeAdmin.college) {
             return res.status(403).json({
                 message: 'College admin is not linked to a college'
