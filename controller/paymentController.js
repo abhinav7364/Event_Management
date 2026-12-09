@@ -695,7 +695,39 @@ const processPaymentCaptured = async (paymentEntity, webhookEventId) => {
             return { statusCode: 500, body: { message: 'Associated registration not found' } };
         }
 
-            if (payment.status === 'successful') {
+            if (payment.status === 'refunded') {
+            const note =
+                payment.gatewayPaymentId && payment.gatewayPaymentId !== rzpPaymentId
+                    ? `Webhook payment.captured received for already-refunded payment with different gatewayPaymentId (${rzpPaymentId})`
+                    : `Webhook payment.captured received after payment was already refunded (${rzpPaymentId})`;
+
+            await Payment.findByIdAndUpdate(
+                payment._id,
+                {
+                    needsRefund: false,
+                    reconciliationNote: payment.reconciliationNote || note
+                },
+                { session }
+            );
+
+            await WebhookEvent.findByIdAndUpdate(
+                webhookEventId,
+                { status: 'ignored', processingStartedAt: null },
+                { session }
+            );
+            await session.commitTransaction();
+
+            return {
+                statusCode: 200,
+                body: {
+                    received: true,
+                    status: 'ignored',
+                    message: 'Payment has already been refunded; registration not confirmed'
+                }
+            };
+        }
+
+        if (payment.status === 'successful') {
                 if (payment.gatewayPaymentId === rzpPaymentId) {
                     await WebhookEvent.findByIdAndUpdate(webhookEventId, { status: 'processed', processingStartedAt: null }, { session });
                     await session.commitTransaction();
