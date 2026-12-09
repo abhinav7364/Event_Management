@@ -58,6 +58,16 @@ const eventSchema = new mongoose.Schema({
         min:1,
         default:1
     },
+    maxParticipants:{
+        type:Number,
+        min:1,
+        default:null
+    },
+    maxTeams:{
+        type:Number,
+        min:1,
+        default:null
+    },
     isPaid:{
         type:Boolean,
         default:false

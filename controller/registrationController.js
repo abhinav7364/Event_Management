@@ -6,13 +6,24 @@ const Team = require('../models/team');
 const User = require('../models/user');
 const CoordinatorAssignment = require('../models/coordinatorAssignment');
 
+const HOLD_DURATION_MS = 10 * 60 * 1000;
+
+const buildActiveSeatFilter = (eventId, now) => ({
+    event: eventId,
+    $or: [
+        { status: 'confirmed' },
+        { status: 'pending', holdExpiresAt: { $gt: now } }
+    ]
+});
+
 /**
  * Registers an active student (individually or via a team) for a published event,
- * enforcing registration windows, participation types, and duplicate-participation prevention.
+ * enforcing eligibility, participation rules, duplicate prevention, capacity limits,
+ * and a 10-minute temporary seat hold for paid/hold registrations.
  */
 const createRegistration = async (req, res) => {
     try {
-        const { eventId, event: eventField, teamId, registrationType: requestedType } = req.body || {};
+        const { eventId, event: eventField, teamId, registrationType: requestedType, holdOnly } = req.body || {};
         const targetEventId = eventId || eventField;
 
         if (!targetEventId) {
@@ -116,18 +127,54 @@ const createRegistration = async (req, res) => {
             resolvedTeamId = team._id;
         }
 
-        // Prevent duplicate student participation in the same event across solo and team registrations
+        // Expire any stale pending seat holds for this event before checking duplicates/capacity
+        await Registration.updateMany(
+            { event: targetEvent._id, status: 'pending', holdExpiresAt: { $lte: now } },
+            { status: 'expired' }
+        );
+
+        const activeFilter = buildActiveSeatFilter(targetEvent._id, now);
+
+        // Prevent duplicate student participation across confirmed and unexpired pending holds
         const duplicate = await Registration.exists({
-            event: targetEvent._id,
-            status: 'confirmed',
+            ...activeFilter,
             participants: { $in: participantIds }
         });
 
         if (duplicate) {
             return res.status(409).json({
-                message: 'One or more participants are already registered for this event'
+                message: 'One or more participants are already registered or holding a seat for this event'
             });
         }
+
+        // Enforce participant and team capacity limits across confirmed + active seat holds
+        const activeRegistrations = await Registration.find(activeFilter).select('registrationType seatCount participants');
+
+        const occupiedParticipants = activeRegistrations.reduce(
+            (sum, r) => sum + (r.seatCount || (Array.isArray(r.participants) ? r.participants.length : 1)),
+            0
+        );
+        const occupiedTeams = activeRegistrations.filter((r) => r.registrationType === 'team').length;
+
+        if (targetEvent.maxParticipants !== null && targetEvent.maxParticipants !== undefined) {
+            if (occupiedParticipants + participantIds.length > targetEvent.maxParticipants) {
+                return res.status(409).json({
+                    message: 'Event participant capacity has been reached'
+                });
+            }
+        }
+
+        if (registrationType === 'team' && targetEvent.maxTeams !== null && targetEvent.maxTeams !== undefined) {
+            if (occupiedTeams + 1 > targetEvent.maxTeams) {
+                return res.status(409).json({
+                    message: 'Event team capacity has been reached'
+                });
+            }
+        }
+
+        const shouldHold = Boolean(targetEvent.isPaid || holdOnly);
+        const status = shouldHold ? 'pending' : 'confirmed';
+        const holdExpiresAt = shouldHold ? new Date(now.getTime() + HOLD_DURATION_MS) : null;
 
         const registration = await Registration.create({
             event: targetEvent._id,
@@ -136,11 +183,125 @@ const createRegistration = async (req, res) => {
             registeredBy: student._id,
             participants: participantIds,
             team: resolvedTeamId,
-            status: 'confirmed'
+            seatCount: participantIds.length,
+            status,
+            holdExpiresAt
         });
 
         return res.status(201).json({
+            message: shouldHold
+                ? 'Seat reserved for 10 minutes. Confirm registration before expiry.'
+                : 'Registration confirmed',
+            data: registration
+        });
+    } catch (err) {
+        console.error(err);
+        return res.status(500).json({
+            message: 'Something went wrong'
+        });
+    }
+};
+
+/**
+ * Confirms an unexpired 10-minute temporary seat hold for the student who created it.
+ */
+const confirmRegistration = async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: 'Invalid registration ID'
+            });
+        }
+
+        const registration = await Registration.findById(id);
+        if (!registration) {
+            return res.status(404).json({
+                message: 'Registration not found'
+            });
+        }
+
+        if (String(registration.registeredBy) !== String(req.user.id)) {
+            return res.status(403).json({
+                message: 'Access denied'
+            });
+        }
+
+        if (registration.status === 'confirmed') {
+            return res.status(400).json({
+                message: 'Registration is already confirmed'
+            });
+        }
+
+        if (registration.status !== 'pending') {
+            return res.status(400).json({
+                message: `Registration cannot be confirmed from status "${registration.status}"`
+            });
+        }
+
+        if (registration.holdExpiresAt && new Date(registration.holdExpiresAt) <= new Date()) {
+            registration.status = 'expired';
+            await registration.save();
+            return res.status(410).json({
+                message: 'Seat hold has expired'
+            });
+        }
+
+        registration.status = 'confirmed';
+        registration.holdExpiresAt = null;
+        await registration.save();
+
+        return res.status(200).json({
             message: 'Registration confirmed',
+            data: registration
+        });
+    } catch (err) {
+        console.error(err);
+        return res.status(500).json({
+            message: 'Something went wrong'
+        });
+    }
+};
+
+/**
+ * Cancels a pending seat hold or confirmed registration, releasing its reserved capacity.
+ */
+const cancelRegistration = async (req, res) => {
+    try {
+        const { id } = req.params;
+
+        if (!mongoose.Types.ObjectId.isValid(id)) {
+            return res.status(400).json({
+                message: 'Invalid registration ID'
+            });
+        }
+
+        const registration = await Registration.findById(id);
+        if (!registration) {
+            return res.status(404).json({
+                message: 'Registration not found'
+            });
+        }
+
+        if (String(registration.registeredBy) !== String(req.user.id)) {
+            return res.status(403).json({
+                message: 'Access denied'
+            });
+        }
+
+        if (registration.status === 'cancelled' || registration.status === 'expired') {
+            return res.status(400).json({
+                message: `Registration is already ${registration.status}`
+            });
+        }
+
+        registration.status = 'cancelled';
+        registration.holdExpiresAt = null;
+        await registration.save();
+
+        return res.status(200).json({
+            message: 'Registration cancelled',
             data: registration
         });
     } catch (err) {
@@ -235,4 +396,10 @@ const getRegistrationById = async (req, res) => {
     }
 };
 
-module.exports = { createRegistration, getMyRegistrations, getRegistrationById };
+module.exports = {
+    createRegistration,
+    confirmRegistration,
+    cancelRegistration,
+    getMyRegistrations,
+    getRegistrationById
+};

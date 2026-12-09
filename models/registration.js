@@ -34,14 +34,24 @@ const registrationSchema = new mongoose.Schema({
         ref: 'Team',
         default: null
     },
+    seatCount: {
+        type: Number,
+        min: 1,
+        default: 1
+    },
     status: {
         type: String,
-        enum: ['confirmed', 'cancelled'],
+        enum: ['pending', 'confirmed', 'cancelled', 'expired'],
         default: 'confirmed'
+    },
+    holdExpiresAt: {
+        type: Date,
+        default: null
     }
 }, { timestamps: true });
 
 registrationSchema.index({ event: 1, participants: 1 });
+registrationSchema.index({ event: 1, status: 1, holdExpiresAt: 1 });
 registrationSchema.index({ participants: 1 });
 
 module.exports = mongoose.model('Registration', registrationSchema);

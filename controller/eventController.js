@@ -55,6 +55,30 @@ const parseOptionalEventFields = (body, current = {}) => {
     if (body.minTeamSize !== undefined) updates.minTeamSize = minSize;
     if (body.maxTeamSize !== undefined) updates.maxTeamSize = maxSize;
 
+    if (body.maxParticipants !== undefined) {
+        if (body.maxParticipants === null) {
+            updates.maxParticipants = null;
+        } else {
+            const cap = Number(body.maxParticipants);
+            if (!Number.isInteger(cap) || cap < 1) {
+                return { error: 'maxParticipants must be a positive integer' };
+            }
+            updates.maxParticipants = cap;
+        }
+    }
+
+    if (body.maxTeams !== undefined) {
+        if (body.maxTeams === null) {
+            updates.maxTeams = null;
+        } else {
+            const teamCap = Number(body.maxTeams);
+            if (!Number.isInteger(teamCap) || teamCap < 1) {
+                return { error: 'maxTeams must be a positive integer' };
+            }
+            updates.maxTeams = teamCap;
+        }
+    }
+
     if (body.isPaid !== undefined) updates.isPaid = Boolean(body.isPaid);
     if (body.fee !== undefined) {
         const feeNum = Number(body.fee);
