@@ -31,4 +31,7 @@ const teamSchema = new mongoose.Schema({
     }]
 }, { timestamps: true });
 
+// Prevent a student from joining multiple teams for the same event
+teamSchema.index({ event: 1, members: 1 }, { unique: true });
+
 module.exports = mongoose.model('Team', teamSchema);

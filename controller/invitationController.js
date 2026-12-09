@@ -154,67 +154,78 @@ const createInvitation = async (req, res) => {
 };
 
 /**
- * Accepts a pending, unexpired invitation for the authenticated active student,
- * updating Team.members and syncing any active Registration & Event capacity.
+ * Accepts a pending, unexpired invitation for the authenticated active student inside a MongoDB transaction,
+ * atomically updating Invitation, Team, Registration, and Event reserved capacity.
  */
 const acceptInvitation = async (req, res) => {
-    let reservedSeatDelta = 0;
-    let reservedEventId = null;
-    let claimedInvitationId = null;
+    const { token } = req.params;
+    if (!token || typeof token !== 'string' || !token.trim()) {
+        return res.status(400).json({ message: 'Invitation token is required' });
+    }
 
+    const session = await mongoose.startSession();
     try {
-        const { token } = req.params;
-        if (!token || typeof token !== 'string' || !token.trim()) {
-            return res.status(400).json({ message: 'Invitation token is required' });
-        }
+        session.startTransaction();
 
-        const student = await User.findOne({ _id: req.user.id, role: 'student', isActive: true });
+        const student = await User.findOne({ _id: req.user.id, role: 'student', isActive: true }).session(session);
         if (!student) {
+            await session.abortTransaction();
             return res.status(403).json({ message: 'Active student account required' });
         }
 
         const tokenHash = hashInvitationToken(token.trim());
-        const invitation = await Invitation.findOne({ tokenHash });
+        const invitation = await Invitation.findOne({ tokenHash }).session(session);
 
         if (!invitation) {
+            await session.abortTransaction();
             return res.status(404).json({ message: 'Invitation not found' });
         }
 
         if (invitation.status === 'revoked') {
+            await session.abortTransaction();
             return res.status(400).json({ message: 'Invitation has been revoked' });
         }
 
         if (invitation.status === 'accepted') {
+            await session.abortTransaction();
             return res.status(400).json({ message: 'Invitation has already been accepted' });
         }
 
         const now = new Date();
         if (invitation.status === 'expired' || new Date(invitation.expiresAt) <= now) {
             if (invitation.status === 'pending') {
-                await Invitation.findByIdAndUpdate(invitation._id, { status: 'expired' });
+                await Invitation.findByIdAndUpdate(invitation._id, { status: 'expired' }, { session });
+                await session.commitTransaction();
+            } else {
+                await session.abortTransaction();
             }
             return res.status(410).json({ message: 'Invitation has expired' });
         }
 
         if (invitation.invitedStudent && String(invitation.invitedStudent) !== String(student._id)) {
+            await session.abortTransaction();
             return res.status(403).json({ message: 'This invitation was issued to another student' });
         }
 
-        const team = await Team.findById(invitation.team);
+        const team = await Team.findById(invitation.team).session(session);
         if (!team) {
+            await session.abortTransaction();
             return res.status(404).json({ message: 'Team not found' });
         }
 
-        const targetEvent = await Event.findOne({ _id: invitation.event, status: 'published' });
+        const targetEvent = await Event.findOne({ _id: invitation.event, status: 'published' }).session(session);
         if (!targetEvent) {
+            await session.abortTransaction();
             return res.status(404).json({ message: 'Published event not found' });
         }
 
         if (targetEvent.registrationCloseDate && now > new Date(targetEvent.registrationCloseDate)) {
+            await session.abortTransaction();
             return res.status(400).json({ message: 'Event registration has closed' });
         }
 
         if (team.members.some((m) => String(m) === String(student._id))) {
+            await session.abortTransaction();
             return res.status(409).json({ message: 'You are already a member of this team' });
         }
 
@@ -222,8 +233,9 @@ const acceptInvitation = async (req, res) => {
             event: targetEvent._id,
             _id: { $ne: team._id },
             members: student._id
-        });
+        }).session(session);
         if (inAnotherTeam) {
+            await session.abortTransaction();
             return res.status(409).json({ message: 'You are already a member of another team for this event' });
         }
 
@@ -232,31 +244,32 @@ const acceptInvitation = async (req, res) => {
             : team.intendedSize;
 
         if (team.members.length >= effectiveMax) {
+            await session.abortTransaction();
             return res.status(400).json({ message: 'Team has reached its maximum size' });
         }
 
-        // Check for active registration on this team (and expire stale hold if needed)
         let activeReg = await Registration.findOne({
             team: team._id,
             status: { $in: ['pending', 'confirmed'] }
-        });
+        }).session(session);
 
         if (activeReg && activeReg.status === 'pending' && activeReg.holdExpiresAt && new Date(activeReg.holdExpiresAt) <= now) {
             const expiredHold = await Registration.findOneAndUpdate(
                 { _id: activeReg._id, status: 'pending' },
                 { status: 'expired', holdExpiresAt: null },
-                { new: true }
+                { new: true, session }
             );
             if (expiredHold) {
                 const seats = expiredHold.seatCount || expiredHold.participants.length || 1;
-                await Event.findByIdAndUpdate(targetEvent._id, {
-                    $inc: { reservedParticipants: -seats, reservedTeams: -1 }
-                });
+                await Event.findByIdAndUpdate(
+                    targetEvent._id,
+                    { $inc: { reservedParticipants: -seats, reservedTeams: -1 } },
+                    { session }
+                );
             }
             activeReg = null;
         }
 
-        // Prevent student from joining if they already have an active registration in this event
         const duplicateReg = await Registration.exists({
             event: targetEvent._id,
             ...(activeReg ? { _id: { $ne: activeReg._id } } : {}),
@@ -265,8 +278,9 @@ const acceptInvitation = async (req, res) => {
                 { status: 'pending', holdExpiresAt: { $gt: now } }
             ],
             participants: student._id
-        });
+        }).session(session);
         if (duplicateReg) {
+            await session.abortTransaction();
             return res.status(409).json({ message: 'You are already registered for this event' });
         }
 
@@ -287,32 +301,26 @@ const acceptInvitation = async (req, res) => {
                 const reserved = await Event.findOneAndUpdate(
                     capFilter,
                     { $inc: { reservedParticipants: delta } },
-                    { new: true }
+                    { new: true, session }
                 );
                 if (!reserved) {
+                    await session.abortTransaction();
                     return res.status(409).json({ message: 'Event participant capacity has been reached' });
                 }
-                reservedSeatDelta = delta;
-                reservedEventId = targetEvent._id;
             }
         }
 
-        // Atomically claim the single-use invitation
         const claimedInvitation = await Invitation.findOneAndUpdate(
             { _id: invitation._id, status: 'pending', expiresAt: { $gt: now } },
             { status: 'accepted', acceptedBy: student._id, acceptedAt: now },
-            { new: true }
+            { new: true, session }
         );
 
         if (!claimedInvitation) {
-            if (reservedEventId && reservedSeatDelta > 0) {
-                await Event.findByIdAndUpdate(reservedEventId, { $inc: { reservedParticipants: -reservedSeatDelta } });
-            }
+            await session.abortTransaction();
             return res.status(409).json({ message: 'Invitation has already been used or expired' });
         }
-        claimedInvitationId = claimedInvitation._id;
 
-        // Atomically add member to Team while enforcing effectiveMax
         const updatedTeam = await Team.findOneAndUpdate(
             {
                 _id: team._id,
@@ -320,23 +328,26 @@ const acceptInvitation = async (req, res) => {
                 $expr: { $lt: [{ $size: '$members' }, effectiveMax] }
             },
             { $addToSet: { members: student._id } },
-            { new: true }
+            { new: true, session }
         );
 
         if (!updatedTeam) {
-            await Invitation.findByIdAndUpdate(claimedInvitationId, { status: 'pending', acceptedBy: null, acceptedAt: null });
-            if (reservedEventId && reservedSeatDelta > 0) {
-                await Event.findByIdAndUpdate(reservedEventId, { $inc: { reservedParticipants: -reservedSeatDelta } });
-            }
+            await session.abortTransaction();
             return res.status(409).json({ message: 'Unable to join team: team is full or membership changed' });
         }
 
         if (activeReg) {
-            await Registration.findByIdAndUpdate(activeReg._id, {
-                $addToSet: { participants: student._id },
-                seatCount: newSeatCount
-            });
+            await Registration.findByIdAndUpdate(
+                activeReg._id,
+                {
+                    $addToSet: { participants: student._id },
+                    seatCount: newSeatCount
+                },
+                { session }
+            );
         }
+
+        await session.commitTransaction();
 
         return res.status(200).json({
             message: 'Invitation accepted successfully',
@@ -346,17 +357,16 @@ const acceptInvitation = async (req, res) => {
             }
         });
     } catch (err) {
-        if (claimedInvitationId) {
-            await Invitation.findByIdAndUpdate(claimedInvitationId, { status: 'pending', acceptedBy: null, acceptedAt: null }).catch(() => {});
-        }
-        if (reservedEventId && reservedSeatDelta > 0) {
-            await Event.findByIdAndUpdate(reservedEventId, { $inc: { reservedParticipants: -reservedSeatDelta } }).catch(() => {});
+        if (session.inTransaction()) {
+            await session.abortTransaction();
         }
         if (err && err.code === 11000) {
-            return res.status(409).json({ message: 'You are already registered for this event' });
+            return res.status(409).json({ message: 'You are already registered or in a team for this event' });
         }
         console.error(err);
         return res.status(500).json({ message: 'Something went wrong' });
+    } finally {
+        await session.endSession();
     }
 };
 
