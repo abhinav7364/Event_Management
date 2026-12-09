@@ -1,6 +1,13 @@
 const mongoose = require('mongoose')
 
+/**
+ * Unified user schema for all platform roles (student, coordinator, collegeAdmin, platformAdmin).
+ */
 const userSchema = new mongoose.Schema({
+    name:{
+        type:String,
+        trim:true,
+    },
     username:{
         type:String,
         required:true,
@@ -8,13 +15,19 @@ const userSchema = new mongoose.Schema({
     },
     email:{
         type:String,
-        required:true,
+        // Coordinators are created with generated usernames and log in without an email
+        required:function(){
+            return this.role !== 'coordinator'
+        },
         trim:true,
         lowercase:true,
-        unique:true
+        unique:true,
+        // Sparse index allows multiple coordinator documents with no email field
+        sparse:true
     },
     password:{
         type:String,
+        // Password is set after approval for collegeAdmin accounts via setup token
         required:function(){
             return this.isPasswordSet
         }

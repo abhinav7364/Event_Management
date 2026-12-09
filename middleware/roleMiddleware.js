@@ -1,3 +1,6 @@
+/**
+ * Route-level RBAC middleware factory. Must run after verifytoken so req.user.role is populated.
+ */
 const authorizeRoles = (...allowedRoles) => {
     return (req, res, next) => {
         if (!req.user || !req.user.role) {

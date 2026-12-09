@@ -1,5 +1,8 @@
 const mongoose = require('mongoose')
 
+/**
+ * Verified college record created when a Platform Admin approves a college application.
+ */
 const collegeSchema = new mongoose.Schema({
     name:{
         type:String,

@@ -1,5 +1,8 @@
 const mongoose = require('mongoose')
 
+/**
+ * Legacy coordinator schema; new coordinator accounts are stored in the unified User model.
+ */
 const coordinatorSchema = new mongoose.Schema({
     username:{
         type:String,

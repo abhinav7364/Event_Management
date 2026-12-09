@@ -5,10 +5,12 @@ const cors = require('cors')
 
 const app = express()
 
+// Parse incoming JSON payloads
 app.use(express.json())
 
+// Restrict browser requests to the configured frontend origin
 app.use(cors({
-    origin:process.env.ORIGIN
+    origin: process.env.ORIGIN
 }))
 
 const authRouter = require('./routes/authroutes.js')
@@ -18,36 +20,40 @@ const collegeApplicationRouter = require('./routes/collegeApplicationRoutes.js')
 
 const db = require('./database/database.js')
 
-app.get("/",(req,res,)=>{
+// Health check / root endpoint
+app.get("/", (req, res,) => {
     res.send("Welcome to glory")
 })
 
-//Routes
+// API route mounts
 app.use('/api/auth', authRouter)
 app.use('/api/events', eventRouter)
 app.use('/api', collegeApplicationRouter)
 // app.use('/home/api/users',userRouter)
 
 
-//Undefined Routes
-app.use((req,res) => {
+// Fallback handler for unmatched routes
+app.use((req, res) => {
     res.status(404).json({
-        message:"Page Not Found"
+        message: "Page Not Found"
     })
 })
 
 
 const port = process.env.PORT || 3000
 
-const startServer = async ()=>{
-    try{
+/**
+ * Connects to MongoDB before starting the HTTP listener so requests never run without DB access.
+ */
+const startServer = async () => {
+    try {
 
         await db()
-        app.listen(port,()=>{
+        app.listen(port, () => {
             console.log(`Server is now listening to http://localhost:${port}`)
         })
     }
-    catch(err){
+    catch (err) {
         console.log(err)
     }
 }

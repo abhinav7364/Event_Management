@@ -1,5 +1,8 @@
 const mongoose = require('mongoose')
 
+/**
+ * Onboarding application submitted by a college; each resubmission creates a new document.
+ */
 const applicationSchema = new mongoose.Schema({
     collegeName: {
         type: String,

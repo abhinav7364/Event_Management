@@ -1,5 +1,8 @@
 const jwt = require('jsonwebtoken')
 
+/**
+ * Verifies the Bearer access token from the Authorization header and attaches { id, role } to req.user.
+ */
 const verifytoken = ( req, res, next )=>{
     let authheader = req.headers.authorization
 
@@ -12,10 +15,10 @@ const verifytoken = ( req, res, next )=>{
             })
         }
 
-
         try{
             const decode = jwt.verify(token, process.env.JWT_SECRET)
 
+            // Reject refresh tokens or other non-access tokens at protected endpoints
             if(decode.type !== "access"){
                 return res.status(401).json({
                     message:"Invalid access token"

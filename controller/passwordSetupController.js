@@ -2,9 +2,15 @@ const crypto = require("crypto");
 const bcrypt = require("bcrypt");
 const User = require("../models/user");
 
+/**
+ * Hashes a raw setup token with SHA-256 to match the stored passwordSetupToken.
+ */
 const hashSetupToken = (token) =>
     crypto.createHash("sha256").update(token).digest("hex");
 
+/**
+ * Finds an unactivated user matching an unexpired setup token.
+ */
 const findValidSetupUser = (token) => {
     const hashedToken = hashSetupToken(token);
     return User.findOne({
@@ -14,6 +20,9 @@ const findValidSetupUser = (token) => {
     });
 };
 
+/**
+ * Validates a password setup token before rendering the frontend password setup form.
+ */
 const verifySetupToken = async (req, res) => {
     try {
         const { token } = req.params;
@@ -48,6 +57,9 @@ const verifySetupToken = async (req, res) => {
     }
 };
 
+/**
+ * Sets the College Admin's password, activates the account, and invalidates the single-use token.
+ */
 const setCollegeAdminPassword = async (req, res) => {
     try {
         const { token } = req.params;

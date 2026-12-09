@@ -1,6 +1,9 @@
 const event = require('../models/event')
 const Coordinator = require('../models/coordinator')
 
+/**
+ * Creates a new event owned by the authenticated coordinator.
+ */
 const createEvent = async (req,res)=>{
     try{
         const { title , venue , date  } = req.body
@@ -35,6 +38,9 @@ const createEvent = async (req,res)=>{
     }
 }
 
+/**
+ * Returns all events belonging to the authenticated coordinator.
+ */
 const getCoordinatorEvents = async (req, res) => {
     try {
         const coordinatorId = req.user.id;
@@ -57,6 +63,9 @@ const getCoordinatorEvents = async (req, res) => {
     }
 };
 
+/**
+ * Fetches a single event by ID, scoped to the authenticated coordinator.
+ */
 const singleEvent = async (req, res) => {
     try {     
 

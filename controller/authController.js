@@ -1,3 +1,4 @@
+const crypto = require('crypto')
 const User = require('../models/user')
 const Coordinator = require('../models/coordinator')
 const bcrypt = require('bcrypt')
@@ -5,6 +6,9 @@ const utils = require('../utils/generateToken')
 const jwt = require('jsonwebtoken')
 
 
+/**
+ * Issues a new access token from a valid refresh token.
+ */
 const refreshAccessToken = (req, res) => {
     try {
         const refresh = req.body.refreshtoken;
@@ -44,6 +48,9 @@ const refreshAccessToken = (req, res) => {
 }
 
 
+/**
+ * Public student self-registration endpoint.
+ */
 const registerStudent = async (req, res) => {
     try {
         const { username, email, password } = req.body;
@@ -131,64 +138,6 @@ const userLogin = async (req, res) => {
     })
 }
 
-// coordinator 
-
-const registerCoordinator = async (req, res) => {
-    try {
-        const { username, email, password } = req.body || {}
-
-        if (!username || !email || !password) {
-            return res.status(400).json({
-                message: "All fields are required"
-            })
-        }
-
-        const normalizedEmail = email.trim().toLowerCase()
-        const coordinatorExist = await User.findOne({ email: normalizedEmail })
-
-        if (coordinatorExist) {
-            console.log("user already exsits")
-
-            return res.status(400).json({
-                message: "User already Exists"
-            })
-        }
-
-        const role = 'coordinator'
-
-        const hashpassword = await bcrypt.hash(password, 10)
-        const newCoordinator = await User.create({
-            username,
-            role,
-            email: normalizedEmail,
-            password: hashpassword,
-            isPasswordSet: true
-        })
-
-        const accesstoken = utils.generateAccessToken(
-            newCoordinator._id,
-            role
-        )
-        const refreshtoken = utils.generateRefreshToken(
-            newCoordinator._id,
-            role
-        )
-
-        res.status(200).json({
-            message: "User created",
-            username: newCoordinator.username,
-            accesstoken,
-            refreshtoken
-        })
-    }
-    catch (error) {
-        console.error(error)
-        res.status(500).json({
-            message: "Something went wrong"
-        })
-    }
-}
-
 const coordinatorLogin = async (req, res) => {
     const { email, password } = req.body
 
@@ -225,18 +174,25 @@ const coordinatorLogin = async (req, res) => {
 // Login
 
 
+/**
+ * Unified login for all roles: accepts email (students/admins) or username (coordinators).
+ */
 const login = async (req, res) => {
     try {
-        const { email, password } = req.body;
+        const { identifier, email, username, password } = req.body || {};
+        const loginInput = (identifier || email || username || "").trim();
 
-        if (!email || !password) {
+        if (!loginInput || !password) {
             return res.status(400).json({
-                message: "Email and password are required"
+                message: "Email or username and password are required"
             });
         }
 
         const account = await User.findOne({
-            email: email.toLowerCase().trim()
+            $or: [
+                { email: loginInput.toLowerCase() },
+                { username: loginInput }
+            ]
         });
 
         if (!account || !account.password) {
@@ -297,13 +253,37 @@ const login = async (req, res) => {
 };
 
 
+/**
+ * Generates a unique username from the coordinator's name by appending a random hex suffix.
+ */
+const generateUniqueUsername = async (name) => {
+    const base = name
+        .trim()
+        .toLowerCase()
+        .replace(/[^a-z0-9]+/g, "_")
+        .replace(/^_+|_+$/g, "")
+        .slice(0, 16) || "coord";
+
+    for (let i = 0; i < 10; i++) {
+        const suffix = crypto.randomBytes(2).toString("hex");
+        const candidate = `${base}_${suffix}`;
+        const exists = await User.exists({ username: candidate });
+        if (!exists) return candidate;
+    }
+
+    return `${base}_${Date.now().toString(36)}`;
+};
+
+/**
+ * Creates a coordinator account scoped to the authenticated College Admin's college.
+ */
 const createCoordinator = async (req, res) => {
     try {
-        const { username, email, password } = req.body || {};
+        const { name, password } = req.body || {};
 
-        if (!username || !email || !password) {
+        if (!name || typeof name !== "string" || !name.trim() || !password) {
             return res.status(400).json({
-                message: "Username, email, and password are required"
+                message: "Name and password are required"
             });
         }
 
@@ -321,20 +301,12 @@ const createCoordinator = async (req, res) => {
             });
         }
 
-        const normalizedEmail = email.trim().toLowerCase();
-        const existingUser = await User.findOne({ email: normalizedEmail });
-
-        if (existingUser) {
-            return res.status(409).json({
-                message: "User with this email already exists"
-            });
-        }
-
+        const username = await generateUniqueUsername(name);
         const hashedPassword = await bcrypt.hash(password, 10);
 
         const coordinator = await User.create({
-            username: username.trim(),
-            email: normalizedEmail,
+            name: name.trim(),
+            username,
             password: hashedPassword,
             role: "coordinator",
             college: collegeAdmin.college,
@@ -346,8 +318,8 @@ const createCoordinator = async (req, res) => {
             message: "Coordinator account created successfully",
             data: {
                 id: coordinator._id,
+                name: coordinator.name,
                 username: coordinator.username,
-                email: coordinator.email,
                 role: coordinator.role,
                 college: coordinator.college,
                 isActive: coordinator.isActive
@@ -362,4 +334,4 @@ const createCoordinator = async (req, res) => {
     }
 };
 
-module.exports = { registerStudent, userLogin, registerCoordinator, coordinatorLogin, refreshAccessToken, login, createCoordinator }
+module.exports = { registerStudent, userLogin, coordinatorLogin, refreshAccessToken, login, createCoordinator }

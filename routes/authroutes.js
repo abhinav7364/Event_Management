@@ -4,7 +4,6 @@ const authorizeRoles = require('../middleware/roleMiddleware')
 const {
     registerStudent,
     userLogin,
-    registerCoordinator,
     coordinatorLogin,
     login,
     createCoordinator
@@ -13,15 +12,18 @@ const { verifySetupToken, setCollegeAdminPassword } = require('../controller/pas
 
 const router = express.Router()
 
+// Public authentication & student registration
 router.post('/login',login)
 router.post('/user/register',registerStudent)
 
-router.post('/coordinator/register',registerCoordinator)
+// College Admin-only coordinator account creation
 router.post('/coordinators', verifytoken, authorizeRoles('collegeAdmin'), createCoordinator)
 
+// Legacy role-specific login endpoints
 router.post('/coordinator/login',coordinatorLogin)
 router.post('/user/login',userLogin)
 
+// Single-use password setup links for newly approved College Admins
 router.get('/verify-setup/:token', verifySetupToken)
 router.post('/set-password/:token', setCollegeAdminPassword)
 

@@ -5,6 +5,9 @@ const College = require("../models/college");
 const User = require("../models/user");
 const sendEmail = require("../utils/sendEmail");
 
+/**
+ * Submits a new college onboarding application; every resubmission creates a new document.
+ */
 const collegeRegister = async (req, res) => {
     try {
         const { collegeName, officialEmail, address, contactPerson } = req.body || {}
@@ -32,6 +35,9 @@ const collegeRegister = async (req, res) => {
     }
 }
 
+/**
+ * Lists all pending college applications (newest first) for Platform Admin review.
+ */
 const getApplications = async (req, res) => {
     try {
         const applications = await collegeApplication.find({ status: "pending" }).sort({ _id: -1 });
@@ -49,6 +55,9 @@ const getApplications = async (req, res) => {
     }
 }
 
+/**
+ * Approves a pending application, creates the College & inactive College Admin, and emails a 15m setup link.
+ */
 const applicationApproved = async (req, res) => {
     const applicationId = req.params.id;
     let lockedApplication = null;
@@ -89,6 +98,7 @@ const applicationApproved = async (req, res) => {
             });
         }
 
+        // Atomically claim the pending application to prevent concurrent duplicate approvals
         lockedApplication = await collegeApplication.findOneAndUpdate(
             { _id: applicationId, status: "pending" },
             { status: "approved" },
@@ -110,6 +120,7 @@ const applicationApproved = async (req, res) => {
             email: normalizedEmail
         });
 
+        // Store only the SHA-256 hash so the raw token never touches the database
         const setupToken = crypto.randomBytes(32).toString("hex");
         const hashedSetupToken = crypto.createHash("sha256").update(setupToken).digest("hex");
         const setupExpires = new Date(Date.now() + 15 * 60 * 1000);
@@ -151,6 +162,7 @@ const applicationApproved = async (req, res) => {
         });
     }
     catch (err) {
+        // Roll back created records if any downstream step (e.g., email delivery) fails
         if (createdAdmin) {
             await User.findByIdAndDelete(createdAdmin._id).catch(() => {});
         }
@@ -167,6 +179,9 @@ const applicationApproved = async (req, res) => {
     }
 }
 
+/**
+ * Rejects a pending application while preserving the record for audit history.
+ */
 const applicationReject = async (req, res) => {
     try {
         const applicationId = req.params.id;
