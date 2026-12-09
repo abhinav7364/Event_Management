@@ -68,8 +68,48 @@ const expireRegistrationHold = async (registrationId, now) => {
     }
 };
 
+const STALE_PLACEHOLDER_MS = 30 * 1000;
+
 /**
- * Creates (or reuses) a Razorpay order for an unexpired pending paid registration
+ * Attempts to reconcile a Payment record that has gatewayOrderId: null by checking Razorpay
+ * for an existing order matching the registration receipt and amount.
+ */
+const reconcileUnlinkedPayment = async (existingPayment, registrationId, amountInPaise) => {
+    const receipt = `reg_${registrationId}`;
+    const razorpay = getRazorpayClient();
+    const response = await razorpay.orders.all({ receipt });
+    const items = Array.isArray(response?.items) ? response.items : [];
+
+    const matchedOrder = items.find((o) =>
+        o.receipt === receipt &&
+        o.amount === amountInPaise &&
+        o.currency === 'INR' &&
+        (!o.notes?.paymentId || String(o.notes.paymentId) === String(existingPayment._id))
+    );
+
+    if (matchedOrder) {
+        const reconciled = await Payment.findOneAndUpdate(
+            { _id: existingPayment._id, status: 'created', gatewayOrderId: null },
+            { gatewayOrderId: matchedOrder.id },
+            { new: true }
+        );
+        return { reconciled: reconciled || { ...existingPayment, gatewayOrderId: matchedOrder.id } };
+    }
+
+    const createdAtMs = existingPayment.createdAt ? new Date(existingPayment.createdAt).getTime() : 0;
+    if (Date.now() - createdAtMs >= STALE_PLACEHOLDER_MS) {
+        await Payment.findOneAndUpdate(
+            { _id: existingPayment._id, status: 'created', gatewayOrderId: null },
+            { status: 'failed' }
+        );
+        return { clearedStale: true };
+    }
+
+    return { inProgress: true };
+};
+
+/**
+ * Creates (or reuses/reconciles) a Razorpay order for an unexpired pending paid registration
  * owned by the authenticated student, computing the INR amount in paise from the Event.
  */
 const createOrder = async (req, res) => {
@@ -153,9 +193,30 @@ const createOrder = async (req, res) => {
                     }
                 });
             } else {
-                return res.status(409).json({
-                    message: 'A payment order is already in progress or awaiting reconciliation for this registration.'
-                });
+                const { reconciled, clearedStale } = await reconcileUnlinkedPayment(
+                    existingPayment,
+                    registration._id,
+                    amountInPaise
+                );
+
+                if (reconciled) {
+                    return res.status(200).json({
+                        message: 'Existing payment order reconciled and retrieved',
+                        data: {
+                            orderId: reconciled.gatewayOrderId,
+                            amount: reconciled.amount,
+                            currency: reconciled.currency,
+                            keyId: process.env.RAZORPAY_KEY_ID,
+                            payment: reconciled
+                        }
+                    });
+                }
+
+                if (!clearedStale) {
+                    return res.status(409).json({
+                        message: 'A payment order is already in progress for this registration. Please retry shortly.'
+                    });
+                }
             }
         }
 
