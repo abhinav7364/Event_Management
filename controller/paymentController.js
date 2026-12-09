@@ -68,23 +68,28 @@ const expireRegistrationHold = async (registrationId, now) => {
     }
 };
 
-const STALE_PLACEHOLDER_MS = 30 * 1000;
-
 /**
  * Attempts to reconcile a Payment record that has gatewayOrderId: null by checking Razorpay
- * for an existing order matching the registration receipt and amount.
+ * for an existing order whose notes.paymentId exactly matches existingPayment._id.
  */
 const reconcileUnlinkedPayment = async (existingPayment, registrationId, amountInPaise) => {
     const receipt = `reg_${registrationId}`;
-    const razorpay = getRazorpayClient();
-    const response = await razorpay.orders.all({ receipt });
-    const items = Array.isArray(response?.items) ? response.items : [];
+
+    let items = [];
+    try {
+        const razorpay = getRazorpayClient();
+        const response = await razorpay.orders.all({ receipt });
+        items = Array.isArray(response?.items) ? response.items : [];
+    } catch (gatewayErr) {
+        console.error('Razorpay reconciliation lookup failed:', gatewayErr);
+        return { unavailable: true };
+    }
 
     const matchedOrder = items.find((o) =>
         o.receipt === receipt &&
         o.amount === amountInPaise &&
         o.currency === 'INR' &&
-        (!o.notes?.paymentId || String(o.notes.paymentId) === String(existingPayment._id))
+        Boolean(o.notes && o.notes.paymentId && String(o.notes.paymentId) === String(existingPayment._id))
     );
 
     if (matchedOrder) {
@@ -93,16 +98,10 @@ const reconcileUnlinkedPayment = async (existingPayment, registrationId, amountI
             { gatewayOrderId: matchedOrder.id },
             { new: true }
         );
-        return { reconciled: reconciled || { ...existingPayment, gatewayOrderId: matchedOrder.id } };
-    }
-
-    const createdAtMs = existingPayment.createdAt ? new Date(existingPayment.createdAt).getTime() : 0;
-    if (Date.now() - createdAtMs >= STALE_PLACEHOLDER_MS) {
-        await Payment.findOneAndUpdate(
-            { _id: existingPayment._id, status: 'created', gatewayOrderId: null },
-            { status: 'failed' }
-        );
-        return { clearedStale: true };
+        if (!reconciled) {
+            return { notActive: true };
+        }
+        return { reconciled };
     }
 
     return { inProgress: true };
@@ -170,36 +169,20 @@ const createOrder = async (req, res) => {
         });
 
         if (existingPayment) {
-            if (existingPayment.amount !== amountInPaise) {
-                if (existingPayment.status === 'pending') {
+            if (!existingPayment.gatewayOrderId) {
+                if (existingPayment.status !== 'created') {
                     return res.status(409).json({
-                        message: 'An active payment with a different amount already exists for this registration'
+                        message: 'An active payment is already in progress for this registration.'
                     });
                 }
 
-                await Payment.findOneAndUpdate(
-                    { _id: existingPayment._id, status: 'created' },
-                    { status: 'failed' }
-                );
-            } else if (existingPayment.gatewayOrderId) {
-                return res.status(200).json({
-                    message: 'Existing payment order retrieved',
-                    data: {
-                        orderId: existingPayment.gatewayOrderId,
-                        amount: existingPayment.amount,
-                        currency: existingPayment.currency,
-                        keyId: process.env.RAZORPAY_KEY_ID,
-                        payment: existingPayment
-                    }
-                });
-            } else {
-                const { reconciled, clearedStale } = await reconcileUnlinkedPayment(
+                const { reconciled, unavailable } = await reconcileUnlinkedPayment(
                     existingPayment,
                     registration._id,
                     amountInPaise
                 );
 
-                if (reconciled) {
+                if (reconciled && reconciled.amount === amountInPaise) {
                     return res.status(200).json({
                         message: 'Existing payment order reconciled and retrieved',
                         data: {
@@ -212,11 +195,39 @@ const createOrder = async (req, res) => {
                     });
                 }
 
-                if (!clearedStale) {
-                    return res.status(409).json({
-                        message: 'A payment order is already in progress for this registration. Please retry shortly.'
+                if (unavailable) {
+                    return res.status(503).json({
+                        message: 'Unable to verify in-progress payment order with gateway. Please retry shortly.'
                     });
                 }
+
+                return res.status(409).json({
+                    message: 'A payment order is already in progress or awaiting reconciliation for this registration.'
+                });
+            }
+
+            if (existingPayment.amount !== amountInPaise) {
+                if (existingPayment.status === 'pending') {
+                    return res.status(409).json({
+                        message: 'An active payment with a different amount already exists for this registration'
+                    });
+                }
+
+                await Payment.findOneAndUpdate(
+                    { _id: existingPayment._id, status: 'created', gatewayOrderId: existingPayment.gatewayOrderId },
+                    { status: 'failed' }
+                );
+            } else {
+                return res.status(200).json({
+                    message: 'Existing payment order retrieved',
+                    data: {
+                        orderId: existingPayment.gatewayOrderId,
+                        amount: existingPayment.amount,
+                        currency: existingPayment.currency,
+                        keyId: process.env.RAZORPAY_KEY_ID,
+                        payment: existingPayment
+                    }
+                });
             }
         }
 
@@ -252,9 +263,13 @@ const createOrder = async (req, res) => {
             });
         }
 
+        let updatedPayment;
         try {
-            payment.gatewayOrderId = order.id;
-            await payment.save();
+            updatedPayment = await Payment.findOneAndUpdate(
+                { _id: payment._id, status: 'created', gatewayOrderId: null },
+                { gatewayOrderId: order.id },
+                { new: true }
+            );
         } catch (dbErr) {
             // Preserve the Payment record so retries cannot create a duplicate Razorpay order
             console.error('Failed to persist gatewayOrderId; reconciliation required:', {
@@ -269,14 +284,20 @@ const createOrder = async (req, res) => {
             });
         }
 
+        if (!updatedPayment) {
+            return res.status(409).json({
+                message: 'Payment record is no longer active'
+            });
+        }
+
         return res.status(201).json({
             message: 'Payment order created successfully',
             data: {
                 orderId: order.id,
-                amount: payment.amount,
-                currency: payment.currency,
+                amount: updatedPayment.amount,
+                currency: updatedPayment.currency,
                 keyId: process.env.RAZORPAY_KEY_ID,
-                payment
+                payment: updatedPayment
             }
         });
     } catch (err) {
