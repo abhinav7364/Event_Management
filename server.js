@@ -21,6 +21,7 @@ const festRouter = require('./routes/festRoutes.js')
 const collegeRouter = require('./routes/collegeRoutes.js')
 const teamRouter = require('./routes/teamRoutes.js')
 const registrationRouter = require('./routes/registrationRoutes.js')
+const invitationRouter = require('./routes/invitationRoutes.js')
 
 const db = require('./database/database.js')
 
@@ -36,6 +37,7 @@ app.use('/api/fests', festRouter)
 app.use('/api/colleges', collegeRouter)
 app.use('/api/teams', teamRouter)
 app.use('/api/registrations', registrationRouter)
+app.use('/api/invitations', invitationRouter)
 app.use('/api', collegeApplicationRouter)
 // app.use('/home/api/users',userRouter)
 

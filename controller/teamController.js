@@ -192,9 +192,13 @@ const getTeamById = async (req, res) => {
 };
 
 /**
- * Allows the team leader to update team name, intendedSize, or members.
+ * Allows the team leader to update team details or add/replace members until registration closes,
+ * keeping any active Registration and Event capacity in sync.
  */
 const updateTeam = async (req, res) => {
+    let reservedEventId = null;
+    let seatDelta = 0;
+
     try {
         const { id } = req.params;
 
@@ -217,17 +221,23 @@ const updateTeam = async (req, res) => {
             });
         }
 
-        const activeRegistration = await Registration.exists({
-            team: team._id,
-            status: { $in: ['pending', 'confirmed'] }
-        });
-        if (activeRegistration) {
-            return res.status(409).json({
-                message: 'Team details cannot be modified after an active registration exists'
+        const targetEvent = await Event.findOne({ _id: team.event, status: 'published' });
+        if (!targetEvent) {
+            return res.status(404).json({
+                message: 'Published event not found'
             });
         }
 
+        const now = new Date();
         const { name, intendedSize, memberIds, memberEmails } = req.body || {};
+        const isMembershipOrSizeChange =
+            intendedSize !== undefined || memberIds !== undefined || memberEmails !== undefined;
+
+        if (isMembershipOrSizeChange && targetEvent.registrationCloseDate && now > new Date(targetEvent.registrationCloseDate)) {
+            return res.status(400).json({
+                message: 'Team membership cannot be changed after event registration closes'
+            });
+        }
 
         if (name !== undefined) {
             if (typeof name !== 'string' || !name.trim()) {
@@ -240,6 +250,11 @@ const updateTeam = async (req, res) => {
             const size = Number(intendedSize);
             if (!Number.isInteger(size) || size < 1) {
                 return res.status(400).json({ message: 'intendedSize must be a positive integer' });
+            }
+            const minSize = targetEvent.minTeamSize || 1;
+            const maxSize = targetEvent.maxTeamSize || size;
+            if (size < minSize || (targetEvent.maxTeamSize && size > maxSize)) {
+                return res.status(400).json({ message: `intendedSize must be between ${minSize} and ${maxSize}` });
             }
             team.intendedSize = size;
         }
@@ -258,6 +273,67 @@ const updateTeam = async (req, res) => {
             });
         }
 
+        let activeReg = await Registration.findOne({
+            team: team._id,
+            $or: [
+                { status: 'confirmed' },
+                { status: 'pending', holdExpiresAt: { $gt: now } }
+            ]
+        });
+
+        if (activeReg && isMembershipOrSizeChange) {
+            // Ensure no newly added member is already registered elsewhere for this event
+            const duplicateOther = await Registration.exists({
+                event: targetEvent._id,
+                _id: { $ne: activeReg._id },
+                $or: [
+                    { status: 'confirmed' },
+                    { status: 'pending', holdExpiresAt: { $gt: now } }
+                ],
+                participants: { $in: team.members }
+            });
+            if (duplicateOther) {
+                return res.status(409).json({
+                    message: 'One or more members are already registered for this event'
+                });
+            }
+
+            const oldSeats = activeReg.seatCount || activeReg.participants.length;
+            const newSeats = Math.max(team.intendedSize, team.members.length);
+            seatDelta = newSeats - oldSeats;
+
+            if (seatDelta > 0) {
+                const capFilter = { _id: targetEvent._id, status: 'published' };
+                if (targetEvent.maxParticipants !== null && targetEvent.maxParticipants !== undefined) {
+                    capFilter.$expr = {
+                        $lte: [{ $add: [{ $ifNull: ['$reservedParticipants', 0] }, seatDelta] }, targetEvent.maxParticipants]
+                    };
+                }
+                const reserved = await Event.findOneAndUpdate(
+                    capFilter,
+                    { $inc: { reservedParticipants: seatDelta } },
+                    { new: true }
+                );
+                if (!reserved) {
+                    seatDelta = 0;
+                    return res.status(409).json({
+                        message: 'Event participant capacity has been reached'
+                    });
+                }
+                reservedEventId = targetEvent._id;
+            } else if (seatDelta < 0) {
+                await Event.findByIdAndUpdate(targetEvent._id, {
+                    $inc: { reservedParticipants: seatDelta }
+                });
+                reservedEventId = targetEvent._id;
+            }
+
+            await Registration.findByIdAndUpdate(activeReg._id, {
+                participants: team.members,
+                seatCount: newSeats
+            });
+        }
+
         await team.save();
 
         return res.status(200).json({
@@ -265,6 +341,16 @@ const updateTeam = async (req, res) => {
             data: team
         });
     } catch (err) {
+        if (reservedEventId && seatDelta !== 0) {
+            await Event.findByIdAndUpdate(reservedEventId, {
+                $inc: { reservedParticipants: -seatDelta }
+            }).catch(() => {});
+        }
+        if (err && err.code === 11000) {
+            return res.status(409).json({
+                message: 'One or more members are already registered for this event'
+            });
+        }
         console.error(err);
         return res.status(500).json({
             message: 'Something went wrong'
