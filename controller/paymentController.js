@@ -646,11 +646,15 @@ const handleWebhook = async (req, res) => {
             return res.status(400).json({ message: 'Invalid JSON webhook payload' });
         }
 
-        const eventId = req.headers['x-razorpay-event-id'] || payload?.id;
+        const eventId = req.headers['x-razorpay-event-id'];
         const eventType = payload?.event;
 
-        if (!eventId || !eventType) {
-            return res.status(400).json({ message: 'Webhook event ID and event type are required' });
+        if (!eventId || typeof eventId !== 'string' || !eventId.trim()) {
+            return res.status(400).json({ message: 'x-razorpay-event-id header is required' });
+        }
+
+        if (!eventType || typeof eventType !== 'string' || !eventType.trim()) {
+            return res.status(400).json({ message: 'Webhook event type is required' });
         }
 
         await WebhookEvent.create({
