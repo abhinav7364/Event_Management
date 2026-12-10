@@ -371,26 +371,32 @@ const confirmRegistration = async (req, res) => {
 };
 
 /**
- * Cancels a pending seat hold or confirmed registration, atomically releasing its reserved capacity.
+ * Cancels a pending seat hold or confirmed registration inside a MongoDB transaction,
+ * atomically releasing its reserved Event capacity.
  */
 const cancelRegistration = async (req, res) => {
+    const { id } = req.params;
+
+    if (!mongoose.Types.ObjectId.isValid(id)) {
+        return res.status(400).json({
+            message: 'Invalid registration ID'
+        });
+    }
+
+    const session = await mongoose.startSession();
     try {
-        const { id } = req.params;
+        session.startTransaction();
 
-        if (!mongoose.Types.ObjectId.isValid(id)) {
-            return res.status(400).json({
-                message: 'Invalid registration ID'
-            });
-        }
-
-        const existing = await Registration.findById(id);
+        const existing = await Registration.findById(id).session(session);
         if (!existing) {
+            await session.abortTransaction();
             return res.status(404).json({
                 message: 'Registration not found'
             });
         }
 
         if (String(existing.registeredBy) !== String(req.user.id)) {
+            await session.abortTransaction();
             return res.status(403).json({
                 message: 'Access denied'
             });
@@ -399,30 +405,49 @@ const cancelRegistration = async (req, res) => {
         const cancelled = await Registration.findOneAndUpdate(
             { _id: id, registeredBy: req.user.id, status: { $in: ['pending', 'confirmed'] } },
             { status: 'cancelled', holdExpiresAt: null },
-            { new: true }
+            { new: true, session }
         );
 
         if (!cancelled) {
+            await session.abortTransaction();
+            const latest = await Registration.findById(id);
             return res.status(400).json({
-                message: `Registration is already ${existing.status}`
+                message: `Registration is already ${latest ? latest.status : existing.status}`
             });
         }
 
         const seats = cancelled.seatCount || (Array.isArray(cancelled.participants) ? cancelled.participants.length : 1);
         const teams = cancelled.registrationType === 'team' ? 1 : 0;
-        await Event.findByIdAndUpdate(cancelled.event, {
-            $inc: { reservedParticipants: -seats, reservedTeams: -teams }
-        });
+
+        const updatedEvent = await Event.findByIdAndUpdate(
+            cancelled.event,
+            { $inc: { reservedParticipants: -seats, reservedTeams: -teams } },
+            { new: true, session }
+        );
+
+        if (!updatedEvent) {
+            await session.abortTransaction();
+            return res.status(500).json({
+                message: 'Associated event not found while releasing capacity'
+            });
+        }
+
+        await session.commitTransaction();
 
         return res.status(200).json({
             message: 'Registration cancelled',
             data: cancelled
         });
     } catch (err) {
+        if (session.inTransaction()) {
+            await session.abortTransaction();
+        }
         console.error(err);
         return res.status(500).json({
             message: 'Something went wrong'
         });
+    } finally {
+        await session.endSession();
     }
 };
 
