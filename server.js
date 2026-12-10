@@ -26,6 +26,7 @@ const teamRouter = require('./routes/teamRoutes.js')
 const registrationRouter = require('./routes/registrationRoutes.js')
 const invitationRouter = require('./routes/invitationRoutes.js')
 const paymentRouter = require('./routes/paymentRoutes.js')
+const checkInRouter = require('./routes/checkInRoutes.js')
 
 const db = require('./database/database.js')
 
@@ -43,6 +44,7 @@ app.use('/api/teams', teamRouter)
 app.use('/api/registrations', registrationRouter)
 app.use('/api/invitations', invitationRouter)
 app.use('/api/payments', paymentRouter)
+app.use('/api/check-in', checkInRouter)
 app.use('/api', collegeApplicationRouter)
 // app.use('/home/api/users',userRouter)
 
