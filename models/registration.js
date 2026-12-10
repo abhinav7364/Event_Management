@@ -47,6 +47,21 @@ const registrationSchema = new mongoose.Schema({
     holdExpiresAt: {
         type: Date,
         default: null
+    },
+    registrationCode: {
+        type: String,
+        required: true,
+        unique: true,
+        uppercase: true,
+        trim: true
+    },
+    checkedIn: {
+        type: Boolean,
+        default: false
+    },
+    checkedInAt: {
+        type: Date,
+        default: null
     }
 }, { timestamps: true });
 
