@@ -52,6 +52,7 @@ const registrationSchema = new mongoose.Schema({
         type: String,
         required: true,
         unique: true,
+        sparse: true,
         uppercase: true,
         trim: true
     },

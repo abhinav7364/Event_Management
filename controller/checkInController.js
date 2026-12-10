@@ -1,3 +1,5 @@
+const crypto = require('crypto');
+const mongoose = require('mongoose');
 const Registration = require('../models/registration');
 const Event = require('../models/event');
 const Fest = require('../models/fest');
@@ -46,19 +48,62 @@ const canManageRegistrationEvent = async (user, registration) => {
 };
 
 /**
+ * Finds a registration by registrationCode, falling back to MongoDB _id for legacy unbackfilled records
+ * and lazily assigning a unique registrationCode if missing.
+ */
+const findRegistrationByCodeOrLegacyId = async (rawParam, { includeDetails = false } = {}) => {
+    const trimmed = String(rawParam || '').trim();
+    if (!trimmed) return null;
+
+    const buildQuery = (filter) => {
+        const q = Registration.findOne(filter);
+        if (includeDetails) {
+            return q
+                .populate('event', 'title venue date time category participationType college fest')
+                .populate('participants', 'name username email')
+                .populate('team', 'name intendedSize members');
+        }
+        return q.populate('event', 'title venue date time college fest');
+    };
+
+    let registration = await buildQuery({ registrationCode: trimmed.toUpperCase() });
+
+    if (!registration && mongoose.Types.ObjectId.isValid(trimmed)) {
+        registration = await buildQuery({ _id: trimmed });
+        if (registration && !registration.registrationCode) {
+            for (let i = 0; i < 10; i++) {
+                const candidate = `EVT-${crypto.randomBytes(4).toString('hex').toUpperCase()}`;
+                try {
+                    const updated = await Registration.findOneAndUpdate(
+                        { _id: registration._id, $or: [{ registrationCode: { $exists: false } }, { registrationCode: null }] },
+                        { registrationCode: candidate },
+                        { new: true }
+                    );
+                    if (updated) {
+                        registration.registrationCode = updated.registrationCode;
+                    }
+                    break;
+                } catch (err) {
+                    if (!err || err.code !== 11000) throw err;
+                }
+            }
+        }
+    }
+
+    return registration;
+};
+
+/**
  * Retrieves registration details by unique registrationCode for authorized College Admins or Coordinators.
  */
 const getRegistrationByCode = async (req, res) => {
     try {
-        const code = String(req.params.code || '').trim().toUpperCase();
+        const code = String(req.params.code || '').trim();
         if (!code) {
             return res.status(400).json({ message: 'Registration code is required' });
         }
 
-        const registration = await Registration.findOne({ registrationCode: code })
-            .populate('event', 'title venue date time category participationType college fest')
-            .populate('participants', 'name username email')
-            .populate('team', 'name intendedSize members');
+        const registration = await findRegistrationByCodeOrLegacyId(code, { includeDetails: true });
 
         if (!registration) {
             return res.status(404).json({ message: 'Registration not found for this code' });
@@ -85,13 +130,12 @@ const getRegistrationByCode = async (req, res) => {
  */
 const checkInByCode = async (req, res) => {
     try {
-        const code = String(req.params.code || '').trim().toUpperCase();
+        const code = String(req.params.code || '').trim();
         if (!code) {
             return res.status(400).json({ message: 'Registration code is required' });
         }
 
-        const registration = await Registration.findOne({ registrationCode: code })
-            .populate('event', 'title venue date time college fest');
+        const registration = await findRegistrationByCodeOrLegacyId(code);
 
         if (!registration) {
             return res.status(404).json({ message: 'Registration not found for this code' });
