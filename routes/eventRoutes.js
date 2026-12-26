@@ -16,6 +16,7 @@ const {
 } = require('../controller/eventController')
 const verifytoken = require('../middleware/authMidleware')
 const authorizeRoles = require('../middleware/roleMiddleware')
+const upload = require('../middleware/uploadMiddleware')
 
 const router = express.Router()
 
@@ -27,10 +28,10 @@ router.get('/fest/:festId', getFestEvents)
 router.get('/college', verifytoken, authorizeRoles('collegeAdmin'), getCollegeEvents)
 
 // Coordinator event management endpoints (authenticated + role-protected)
-router.post('/coordinator/events/add', verifytoken, authorizeRoles('coordinator'), createEvent)
+router.post('/coordinator/events/add', verifytoken, authorizeRoles('coordinator'), upload.single('banner'), createEvent)
 router.get('/coordinator/events', verifytoken, authorizeRoles('coordinator'), getCoordinatorEvents)
 router.get('/coordinator/events/:id', verifytoken, authorizeRoles('coordinator'), singleEvent)
-router.put('/coordinator/events/:id', verifytoken, authorizeRoles('coordinator'), updateEvent)
+router.put('/coordinator/events/:id', verifytoken, authorizeRoles('coordinator'), upload.single('banner'), updateEvent)
 router.patch('/coordinator/events/:id/status', verifytoken, authorizeRoles('coordinator', 'collegeAdmin'), updateEventStatus)
 router.patch('/:id/status', verifytoken, authorizeRoles('coordinator', 'collegeAdmin'), updateEventStatus)
 

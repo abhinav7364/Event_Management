@@ -4,108 +4,112 @@ const mongoose = require('mongoose')
  * Event schema representing college fest or standalone events managed by a coordinator.
  */
 const eventSchema = new mongoose.Schema({
-    title:{
-        type:String,
-        required:true,
-        trim:true
+    title: {
+        type: String,
+        required: true,
+        trim: true
     },
-    venue:{
-        type:String,
-        required:true,
-        trim:true
+    venue: {
+        type: String,
+        required: true,
+        trim: true
     },
-    date:{
-        type:Date,
-        required:true
+    date: {
+        type: Date,
+        required: true
     },
-    time:{
-        type:String,
+    time: {
+        type: String,
     },
-    description:{
-        type:String,
-        trim:true
+    description: {
+        type: String,
+        trim: true
     },
-    banner:{
-        type:String,
-        trim:true,
-        default:''
+    banner: {
+        type: String,
+        trim: true,
+        default: ''
     },
-    category:{
-        type:String,
-        trim:true,
-        default:'General'
+    bannerPublicId: {
+        type: String,
+        default: ''
     },
-    registrationOpenDate:{
-        type:Date,
-        default:null
+    category: {
+        type: String,
+        trim: true,
+        default: 'General'
     },
-    registrationCloseDate:{
-        type:Date,
-        default:null
+    registrationOpenDate: {
+        type: Date,
+        default: null
     },
-    participationType:{
-        type:String,
-        enum:['individual', 'team', 'both'],
-        default:'individual'
+    registrationCloseDate: {
+        type: Date,
+        default: null
     },
-    minTeamSize:{
-        type:Number,
-        min:1,
-        default:1
+    participationType: {
+        type: String,
+        enum: ['individual', 'team', 'both'],
+        default: 'individual'
     },
-    maxTeamSize:{
-        type:Number,
-        min:1,
-        default:1
+    minTeamSize: {
+        type: Number,
+        min: 1,
+        default: 1
     },
-    maxParticipants:{
-        type:Number,
-        min:1,
-        default:null
+    maxTeamSize: {
+        type: Number,
+        min: 1,
+        default: 1
     },
-    maxTeams:{
-        type:Number,
-        min:1,
-        default:null
+    maxParticipants: {
+        type: Number,
+        min: 1,
+        default: null
     },
-    reservedParticipants:{
-        type:Number,
-        min:0,
-        default:0
+    maxTeams: {
+        type: Number,
+        min: 1,
+        default: null
     },
-    reservedTeams:{
-        type:Number,
-        min:0,
-        default:0
+    reservedParticipants: {
+        type: Number,
+        min: 0,
+        default: 0
     },
-    isPaid:{
-        type:Boolean,
-        default:false
+    reservedTeams: {
+        type: Number,
+        min: 0,
+        default: 0
     },
-    fee:{
-        type:Number,
-        min:0,
-        default:0
+    isPaid: {
+        type: Boolean,
+        default: false
     },
-    fest:{
+    fee: {
+        type: Number,
+        min: 0,
+        default: 0
+    },
+    fest: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'Fest',
         default: null
     },
-    college:{
+    college: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'College'
     },
-    coordinator:{
+    coordinator: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'User',
     },
-    status:{
-        type:String,
-        enum:['draft', 'published'],
-        default:'draft'
+    status: {
+        type: String,
+        enum: ['draft', 'published'],
+        default: 'draft'
     }
 
 }, { timestamps: true })
 
-module.exports = mongoose.model("events",eventSchema)
+module.exports = mongoose.model("events", eventSchema)
