@@ -4,6 +4,7 @@ const User = require('../models/user');
 const Fest = require('../models/fest');
 const CoordinatorAssignment = require('../models/coordinatorAssignment');
 const Registration = require('../models/registration');
+const uploadToCloudinary = require('../utils/uploadToCloudinary');
 
 const getActiveCollegeAdmin = (userId) =>
     User.findOne({ _id: userId, role: 'collegeAdmin', isActive: true });
@@ -207,6 +208,11 @@ const createEvent = async (req, res) => {
             }
         }
 
+        let uploadedBanner = null;
+        if (req.file) {
+            uploadedBanner = await uploadToCloudinary(req.file.buffer, 'evento/events');
+        }
+
         createdEvent = await event.create({
             title: title.trim(),
             venue: venue.trim(),
@@ -214,6 +220,7 @@ const createEvent = async (req, res) => {
             time,
             description,
             ...optionalFields,
+            ...(uploadedBanner ? { banner: uploadedBanner.url, bannerPublicId: uploadedBanner.publicId } : {}),
             fest: targetFestId,
             college: coordinator.college,
             coordinator: coordinatorId
@@ -427,6 +434,12 @@ const updateEvent = async (req, res) => {
         if (time !== undefined) targetEvent.time = time;
         if (description !== undefined) targetEvent.description = description;
         Object.assign(targetEvent, optionalFields);
+
+        if (req.file) {
+            const uploadedBanner = await uploadToCloudinary(req.file.buffer, 'evento/events');
+            targetEvent.banner = uploadedBanner.url;
+            targetEvent.bannerPublicId = uploadedBanner.publicId;
+        }
 
         await targetEvent.save();
 
