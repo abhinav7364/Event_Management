@@ -1,4 +1,5 @@
 const express = require('express')
+const path = require('path')
 require('dotenv').config()
 
 const cors = require('cors')
@@ -15,6 +16,9 @@ app.use(express.json())
 app.use(cors({
     origin: process.env.ORIGIN
 }))
+
+// Serve static event images from public/images
+app.use('/images', express.static(path.join(__dirname, 'public', 'images')))
 
 const authRouter = require('./routes/authroutes.js')
 const eventRouter = require('./routes/eventRoutes.js')
