@@ -25,6 +25,15 @@ const festSchema = new mongoose.Schema({
         type: String,
         trim: true
     },
+    banner: {
+        type: String,
+        trim: true,
+        default: ''
+    },
+    bannerPublicId: {
+        type: String,
+        default: ''
+    },
     college: {
         type: mongoose.Schema.Types.ObjectId,
         ref: 'College',

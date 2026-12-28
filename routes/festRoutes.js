@@ -1,6 +1,7 @@
 const express = require('express');
 const verifytoken = require('../middleware/authMidleware');
 const authorizeRoles = require('../middleware/roleMiddleware');
+const upload = require('../middleware/uploadMiddleware');
 const {
     createFest,
     getPublishedFests,
@@ -22,9 +23,9 @@ router.get('/', getPublishedFests);
 // College Admin & assigned Coordinator fest management
 router.get('/manage', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), getManageableFests);
 router.get('/manage/:id', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), getManageableFestById);
-router.post('/', verifytoken, authorizeRoles('collegeAdmin'), createFest);
+router.post('/', verifytoken, authorizeRoles('collegeAdmin'), upload.single('banner'), createFest);
 router.get('/:id', getFestById);
-router.put('/:id', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), updateFest);
+router.put('/:id', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), upload.single('banner'), updateFest);
 router.patch('/:id/status', verifytoken, authorizeRoles('collegeAdmin', 'coordinator'), updateFestStatus);
 
 // Coordinator assignment management for a fest

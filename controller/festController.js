@@ -2,6 +2,8 @@ const mongoose = require('mongoose');
 const Fest = require('../models/fest');
 const User = require('../models/user');
 const CoordinatorAssignment = require('../models/coordinatorAssignment');
+const uploadToCloudinary = require('../utils/uploadToCloudinary');
+const cloudinary = require('../config/cloudinary');
 
 const getActiveCollegeAdmin = (userId) =>
     User.findOne({ _id: userId, role: 'collegeAdmin', isActive: true });
@@ -71,12 +73,18 @@ const createFest = async (req, res) => {
             });
         }
 
+        let uploadedBanner = null;
+        if (req.file) {
+            uploadedBanner = await uploadToCloudinary(req.file.buffer, 'evento/fests');
+        }
+
         const fest = await Fest.create({
             title: title.trim(),
             description,
             startDate: start,
             endDate: end,
             venue,
+            ...(uploadedBanner ? { banner: uploadedBanner.url, bannerPublicId: uploadedBanner.publicId } : {}),
             college: collegeAdmin.college,
             createdBy: collegeAdmin._id
         });
@@ -317,7 +325,23 @@ const updateFest = async (req, res) => {
             });
         }
 
+        const previousPublicId = fest.bannerPublicId;
+        let uploadedBanner = null;
+        if (req.file) {
+            uploadedBanner = await uploadToCloudinary(req.file.buffer, 'evento/fests');
+            fest.banner = uploadedBanner.url;
+            fest.bannerPublicId = uploadedBanner.publicId;
+        }
+
         await fest.save();
+
+        if (uploadedBanner && previousPublicId && previousPublicId !== uploadedBanner.publicId) {
+            try {
+                await cloudinary.uploader.destroy(previousPublicId);
+            } catch (cleanupErr) {
+                console.error('Failed to remove previous fest banner from Cloudinary:', cleanupErr.message);
+            }
+        }
 
         return res.status(200).json({
             message: 'Fest updated successfully',
