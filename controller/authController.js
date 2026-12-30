@@ -77,11 +77,25 @@ const refreshAccessToken = async (req, res) => {
             })
         }
 
+        if (!decode.id || session.user.toString() !== String(decode.id)) {
+            res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions())
+            return res.status(401).json({
+                message: "Invalid refresh token"
+            })
+        }
+
         const account = await User.findById(session.user).select('role isActive')
         if (!account || !account.isActive) {
             res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions())
             return res.status(401).json({
                 message: "Account is inactive or unavailable"
+            })
+        }
+
+        if (decode.role !== account.role) {
+            res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions())
+            return res.status(401).json({
+                message: "Invalid refresh token"
             })
         }
 
@@ -634,20 +648,23 @@ const updateMe = async (req, res) => {
  * Revokes the current refresh session (if present) and clears the refreshToken HttpOnly cookie.
  */
 const logout = async (req, res) => {
-    try {
-        const refresh = req.cookies?.[REFRESH_COOKIE_NAME];
-        if (refresh) {
-            await RefreshSession.updateOne(
-                { tokenHash: hashToken(refresh), revokedAt: null },
-                { $set: { revokedAt: new Date() } }
-            );
-        }
-    } catch (error) {
-        console.error('Logout session revocation error:', error);
+    const refresh = req.cookies?.[REFRESH_COOKIE_NAME];
+    res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
+
+    if (!refresh) {
+        return res.status(200).json({ message: "Logged out successfully" });
     }
 
-    res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
-    return res.status(200).json({ message: "Logged out successfully" });
+    try {
+        await RefreshSession.updateOne(
+            { tokenHash: hashToken(refresh), revokedAt: null },
+            { $set: { revokedAt: new Date() } }
+        );
+        return res.status(200).json({ message: "Logged out successfully" });
+    } catch (error) {
+        console.error('Logout session revocation error:', error);
+        return res.status(500).json({ message: "Failed to revoke refresh session" });
+    }
 };
 
 /**
