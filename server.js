@@ -3,18 +3,21 @@ const path = require('path')
 require('dotenv').config()
 
 const cors = require('cors')
+const cookieParser = require('cookie-parser')
 
 const app = express()
 
 // Capture raw JSON body for Razorpay webhook signature verification before express.json() parses requests
 app.use('/api/payments/webhook', express.raw({ type: 'application/json' }))
 
-// Parse incoming JSON payloads
+// Parse incoming JSON payloads and cookies
 app.use(express.json())
+app.use(cookieParser())
 
-// Restrict browser requests to the configured frontend origin
+// Restrict browser requests to the configured frontend origin and allow HttpOnly cookie credentials
 app.use(cors({
-    origin: process.env.ORIGIN
+    origin: process.env.ORIGIN,
+    credentials: true
 }))
 
 // Serve static event images from public/images

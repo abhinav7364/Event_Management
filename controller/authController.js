@@ -2,21 +2,46 @@ const crypto = require('crypto')
 const mongoose = require('mongoose')
 const User = require('../models/user')
 const College = require('../models/college')
+const RefreshSession = require('../models/refreshSession')
 const bcrypt = require('bcrypt')
 const utils = require('../utils/generateToken')
 const jwt = require('jsonwebtoken')
 const sendEmail = require('../utils/sendEmail')
+const {
+    REFRESH_COOKIE_NAME,
+    REFRESH_TOKEN_TTL_MS,
+    getRefreshCookieOptions,
+    getClearRefreshCookieOptions
+} = require('../config/cookies')
 
 const hashToken = (token) =>
     crypto.createHash('sha256').update(token).digest('hex')
 
+/**
+ * Generates an access + refresh token pair, stores the hashed refresh session, and sets the HttpOnly cookie.
+ */
+const issueAuthSession = async (res, userId, role, req) => {
+    const accesstoken = utils.generateAccessToken(userId, role)
+    const refreshtoken = utils.generateRefreshToken(userId, role)
+
+    await RefreshSession.create({
+        user: userId,
+        tokenHash: hashToken(refreshtoken),
+        expiresAt: new Date(Date.now() + REFRESH_TOKEN_TTL_MS),
+        userAgent: typeof req.get === 'function' ? (req.get('user-agent') || '') : ''
+    })
+
+    res.cookie(REFRESH_COOKIE_NAME, refreshtoken, getRefreshCookieOptions())
+
+    return { accesstoken }
+}
 
 /**
- * Issues a new access token from a valid refresh token.
+ * Issues a new access token from a valid HttpOnly refresh-token cookie and rotates the session.
  */
-const refreshAccessToken = (req, res) => {
+const refreshAccessToken = async (req, res) => {
     try {
-        const refresh = req.body?.refreshtoken || req.body?.refreshToken || req.cookies?.refreshToken;
+        const refresh = req.cookies?.[REFRESH_COOKIE_NAME]
 
         if (!refresh) {
             return res.status(401).json({
@@ -29,22 +54,46 @@ const refreshAccessToken = (req, res) => {
         )
 
         if (decode.type !== "refresh") {
+            res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions())
             return res.status(401).json({
                 message: "Invalid refresh token"
             })
         }
 
-        const accesstoken = utils.generateAccessToken(
-            decode.id,
-            decode.role
+        const session = await RefreshSession.findOneAndUpdate(
+            {
+                tokenHash: hashToken(refresh),
+                revokedAt: null,
+                expiresAt: { $gt: new Date() }
+            },
+            { $set: { revokedAt: new Date() } },
+            { returnDocument: 'before' }
         )
 
-        res.status(200).json({
+        if (!session) {
+            res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions())
+            return res.status(401).json({
+                message: "Invalid or expired refresh token"
+            })
+        }
+
+        const account = await User.findById(session.user).select('role isActive')
+        if (!account || !account.isActive) {
+            res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions())
+            return res.status(401).json({
+                message: "Account is inactive or unavailable"
+            })
+        }
+
+        const { accesstoken } = await issueAuthSession(res, account._id, account.role, req)
+
+        return res.status(200).json({
             accesstoken
         })
     }
     catch (error) {
         console.error(error)
+        res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions())
 
         return res.status(401).json({
             message: "Invalid or expired refresh token",
@@ -124,82 +173,101 @@ const registerStudent = async (req, res) => {
 
 
 const userLogin = async (req, res) => {
-    const { email, password, } = req.body
+    try {
+        const { email, password } = req.body || {}
 
-    const userExist = await User.findOne({ email })
+        if (!email || !password) {
+            return res.status(400).json({
+                message: "Email and password are required"
+            })
+        }
 
-    if (!userExist) {
-        return res.status(400).json({
-            message: "Invalid Credentials"
-        })
-    }
+        const userExist = await User.findOne({ email: String(email).trim().toLowerCase() })
 
-    const ispassword = await bcrypt.compare(password, userExist.password)
+        if (!userExist || !userExist.password) {
+            return res.status(400).json({
+                message: "Invalid Credentials"
+            })
+        }
 
-    if (ispassword) {
+        if (!userExist.isActive) {
+            return res.status(403).json({
+                message: "Your account is inactive"
+            })
+        }
 
-        const accesstoken = utils.generateAccessToken(
-            userExist._id,
-            'user'
-        )
-        const refreshtoken = utils.generateRefreshToken(
-            userExist._id,
-            'user'
-        )
+        const ispassword = await bcrypt.compare(password, userExist.password)
+
+        if (!ispassword) {
+            return res.status(400).json({
+                message: "Invalid Credentials"
+            })
+        }
+
+        const { accesstoken } = await issueAuthSession(res, userExist._id, userExist.role, req)
 
         return res.status(200).json({
             message: "Login Succesful",
-            accesstoken,
-            refreshtoken
+            role: userExist.role,
+            accesstoken
+        })
+    } catch (error) {
+        console.error(error)
+        return res.status(500).json({
+            message: "Something went wrong"
         })
     }
-
-    res.status(400).json({
-        message: "Invalid Credentials"
-    })
 }
 
 const coordinatorLogin = async (req, res) => {
-    const { email, username, password } = req.body || {}
-    const loginInput = (username || email || '').trim()
+    try {
+        const { email, username, password } = req.body || {}
+        const loginInput = (username || email || '').trim()
 
-    if (!loginInput || !password) {
-        return res.status(400).json({
-            message: "Username and password are required"
+        if (!loginInput || !password) {
+            return res.status(400).json({
+                message: "Username and password are required"
+            })
+        }
+
+        const coordinatorExist = await User.findOne({
+            role: 'coordinator',
+            $or: [{ username: loginInput }, { email: loginInput.toLowerCase() }]
+        })
+
+        if (!coordinatorExist || !coordinatorExist.password) {
+            return res.status(400).json({
+                message: "Invalid Credentials"
+            })
+        }
+
+        if (!coordinatorExist.isActive) {
+            return res.status(403).json({
+                message: "Your account is inactive"
+            })
+        }
+
+        const ispassword = await bcrypt.compare(password, coordinatorExist.password)
+
+        if (!ispassword) {
+            return res.status(400).json({
+                message: "Invalid Credentials"
+            })
+        }
+
+        const { accesstoken } = await issueAuthSession(res, coordinatorExist._id, 'coordinator', req)
+
+        return res.status(200).json({
+            message: "Login Successful",
+            role: 'coordinator',
+            accesstoken
+        })
+    } catch (error) {
+        console.error(error)
+        return res.status(500).json({
+            message: "Something went wrong"
         })
     }
-
-    const coordinatorExist = await User.findOne({
-        role: 'coordinator',
-        $or: [{ username: loginInput }, { email: loginInput.toLowerCase() }]
-    })
-
-    if (!coordinatorExist) {
-        return res.status(400).json({
-            message: "Invalid Credentials"
-        })
-    }
-
-    const ispassword = await bcrypt.compare(password, coordinatorExist.password)
-
-    if (!ispassword) {
-        return res.status(400).json({
-            message: "Invalid Credentials"
-        })
-    }
-
-    const accesstoken = utils.generateAccessToken(coordinatorExist._id,
-        'coordinator'
-    )
-    const refreshtoken = utils.generateRefreshToken(coordinatorExist._id,
-        'coordinator'
-    )
-
-    return res.status(200).json({
-        message: "Login Successful",
-        accesstoken,
-        refreshtoken
-    })
 }
 
 // Login
@@ -257,21 +325,12 @@ const login = async (req, res) => {
 
         const role = account.role;
 
-        const accesstoken = utils.generateAccessToken(
-            account._id,
-            role
-        );
-
-        const refreshtoken = utils.generateRefreshToken(
-            account._id,
-            role
-        );
+        const { accesstoken } = await issueAuthSession(res, account._id, role, req);
 
         return res.status(200).json({
             message: "Login Successful",
             role,
-            accesstoken,
-            refreshtoken
+            accesstoken
         });
 
     } catch (error) {
@@ -572,14 +631,22 @@ const updateMe = async (req, res) => {
 };
 
 /**
- * Clears any refreshToken cookie and confirms logout.
+ * Revokes the current refresh session (if present) and clears the refreshToken HttpOnly cookie.
  */
-const logout = (req, res) => {
-    res.clearCookie('refreshToken', {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax'
-    });
+const logout = async (req, res) => {
+    try {
+        const refresh = req.cookies?.[REFRESH_COOKIE_NAME];
+        if (refresh) {
+            await RefreshSession.updateOne(
+                { tokenHash: hashToken(refresh), revokedAt: null },
+                { $set: { revokedAt: new Date() } }
+            );
+        }
+    } catch (error) {
+        console.error('Logout session revocation error:', error);
+    }
+
+    res.clearCookie(REFRESH_COOKIE_NAME, getClearRefreshCookieOptions());
     return res.status(200).json({ message: "Logged out successfully" });
 };
 

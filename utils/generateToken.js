@@ -1,5 +1,6 @@
 require('dotenv').config()
 
+const crypto = require('crypto')
 const jwt = require('jsonwebtoken')
 
 /**
@@ -15,11 +16,15 @@ const generateAccessToken = (id, role) => {
 }
 
 /**
- * Signs a long-lived JWT refresh token tagged with type "refresh" using a separate secret.
+ * Signs a long-lived JWT refresh token tagged with type "refresh" and a unique jti using a separate secret.
  */
 const generateRefreshToken = (id, role) => {
     try {
-        return jwt.sign({ id, role, type: "refresh" }, process.env.JWT_REFRESH_SECRET, { expiresIn: "7d" })
+        return jwt.sign(
+            { id, role, type: "refresh", jti: crypto.randomUUID() },
+            process.env.JWT_REFRESH_SECRET,
+            { expiresIn: "7d" }
+        )
     }
     catch (error) {
         console.error(error)
