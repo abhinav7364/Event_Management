@@ -7,7 +7,7 @@ const jwt = require('jsonwebtoken')
  */
 const generateAccessToken = (id, role) => {
     try {
-        return jwt.sign({ id, role, type: "access" }, process.env.JWT_SECRET, { expiresIn: "5m" })
+        return jwt.sign({ id, role, type: "access" }, process.env.JWT_SECRET, { expiresIn: "1m" })
     }
     catch (error) {
         console.error(error)
