@@ -524,7 +524,7 @@ const updateEventStatus = async (req, res) => {
  */
 const getPublishedEvents = async (req, res) => {
     try {
-        const { search, college, category, area, location, date, participationType, isPaid } = req.query || {};
+        const { search, college, category, area, location, venue, date, participationType, isPaid } = req.query || {};
 
         const publishedFests = await Fest.find({ status: 'published' }).select('_id');
         const publishedFestIds = publishedFests.map((f) => f._id);
@@ -582,6 +582,10 @@ const getPublishedEvents = async (req, res) => {
             andConditions.push({
                 college: { $in: areaColleges.map((c) => c._id) }
             });
+        }
+
+        if (venue && typeof venue === 'string' && venue.trim()) {
+            filter.venue = { $regex: escapeRegex(venue.trim()), $options: 'i' };
         }
 
         if (date) {
