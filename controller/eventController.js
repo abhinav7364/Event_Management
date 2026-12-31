@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const event = require('../models/event');
 const User = require('../models/user');
 const Fest = require('../models/fest');
+const College = require('../models/college');
 const CoordinatorAssignment = require('../models/coordinatorAssignment');
 const Registration = require('../models/registration');
 const uploadToCloudinary = require('../utils/uploadToCloudinary');
@@ -523,37 +524,64 @@ const updateEventStatus = async (req, res) => {
  */
 const getPublishedEvents = async (req, res) => {
     try {
-        const { search, college, category, location, venue, date, participationType, isPaid } = req.query || {};
+        const { search, college, category, area, location, date, participationType, isPaid } = req.query || {};
 
         const publishedFests = await Fest.find({ status: 'published' }).select('_id');
         const publishedFestIds = publishedFests.map((f) => f._id);
 
+        const andConditions = [
+            {
+                $or: [
+                    { fest: null },
+                    { fest: { $in: publishedFestIds } }
+                ]
+            }
+        ];
+
         const filter = {
             status: 'published',
-            $or: [
-                { fest: null },
-                { fest: { $in: publishedFestIds } }
-            ]
+            $and: andConditions
         };
 
         if (search && typeof search === 'string' && search.trim()) {
-            filter.title = { $regex: escapeRegex(search.trim()), $options: 'i' };
+            const escapedSearch = escapeRegex(search.trim());
+            const searchRegex = { $regex: escapedSearch, $options: 'i' };
+
+            const [matchingFests, matchingColleges] = await Promise.all([
+                Fest.find({ status: 'published', title: searchRegex }).select('_id'),
+                College.find({ name: searchRegex }).select('_id')
+            ]);
+
+            andConditions.push({
+                $or: [
+                    { title: searchRegex },
+                    { description: searchRegex },
+                    { category: searchRegex },
+                    { venue: searchRegex },
+                    { fest: { $in: matchingFests.map((f) => f._id) } },
+                    { college: { $in: matchingColleges.map((c) => c._id) } }
+                ]
+            });
         }
 
         if (college) {
             if (!mongoose.Types.ObjectId.isValid(college)) {
                 return res.status(400).json({ message: "Invalid college ID" });
             }
-            filter.college = college;
+            andConditions.push({ college });
         }
 
         if (category && typeof category === 'string' && category.trim()) {
             filter.category = { $regex: `^${escapeRegex(category.trim())}$`, $options: 'i' };
         }
 
-        const locationQuery = location || venue;
-        if (locationQuery && typeof locationQuery === 'string' && locationQuery.trim()) {
-            filter.venue = { $regex: escapeRegex(locationQuery.trim()), $options: 'i' };
+        const areaQuery = area || location;
+        if (areaQuery && typeof areaQuery === 'string' && areaQuery.trim()) {
+            const areaRegex = { $regex: escapeRegex(areaQuery.trim()), $options: 'i' };
+            const areaColleges = await College.find({ address: areaRegex }).select('_id');
+            andConditions.push({
+                college: { $in: areaColleges.map((c) => c._id) }
+            });
         }
 
         if (date) {
@@ -583,7 +611,7 @@ const getPublishedEvents = async (req, res) => {
         }
 
         const events = await event.find(filter)
-            .populate('college', 'name collegeId')
+            .populate('college', 'name collegeId address')
             .populate('fest', 'title status')
             .sort({ date: 1 });
 
