@@ -58,7 +58,7 @@ const parseOptionalEventFields = (body, current = {}) => {
     if (body.maxTeamSize !== undefined) updates.maxTeamSize = maxSize;
 
     if (body.maxParticipants !== undefined) {
-        if (body.maxParticipants === null) {
+        if (body.maxParticipants === null || body.maxParticipants === '' || body.maxParticipants === 'null') {
             updates.maxParticipants = null;
         } else {
             const cap = Number(body.maxParticipants);
@@ -70,7 +70,7 @@ const parseOptionalEventFields = (body, current = {}) => {
     }
 
     if (body.maxTeams !== undefined) {
-        if (body.maxTeams === null) {
+        if (body.maxTeams === null || body.maxTeams === '' || body.maxTeams === 'null') {
             updates.maxTeams = null;
         } else {
             const teamCap = Number(body.maxTeams);
